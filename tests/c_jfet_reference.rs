@@ -16,6 +16,8 @@
 //!
 //! Ordinary `cargo test` never needs C: everything here is `#[ignore]`d.
 
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_conformance::ngspice::Scratch;
 use ngspice_conformance::process::{ProcessLimits, run};
 use std::fs;
@@ -84,10 +86,10 @@ fn same(ours: &Plot, c: &Plot, absolute: f64) {
             .unwrap_or_else(|| panic!("C has no {name}: {:?}", c.variables()));
         for (point, (a, b)) in ours.rows().zip(c.rows()).enumerate() {
             let (x, y) = (a[i], b[k]);
-            let error = ((x.re - y.re).powi(2) + (x.im - y.im).powi(2)).sqrt();
-            let scale = (y.re * y.re + y.im * y.im).sqrt();
+            let error = oracle_math::root_sum((x.re - y.re).powi(2), (x.im - y.im).powi(2));
+            let scale = oracle_math::root_sum(y.re * y.re, y.im * y.im);
             assert!(
-                error <= 1e-6 * scale + absolute,
+                error <= oracle_math::product_add(1e-6, scale, absolute),
                 "{name}[{point}]: port {x:?}, C {y:?}"
             );
         }

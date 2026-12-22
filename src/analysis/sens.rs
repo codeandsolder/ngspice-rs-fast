@@ -511,10 +511,6 @@ fn sum_physical_columns(
 /// `LINEAR` constant (3) instead of `SENS_LINEAR`, so a `lin` sweep
 /// *multiplies* by its step `(fstop - fstart)/pts`; and the octave count
 /// divides `ln(fstop/fstart)` by `M_LOG2E` instead of multiplying.
-#[expect(
-    clippy::suboptimal_flops,
-    reason = "count_steps truncates a discrete sweep length: 3 * log10(4.6060996915966586) + 1.01 is 3 separately rounded but 2.9999999999999996 fused"
-)]
 fn frequencies(sweep: &Sweep) -> SpiceResult<FrequencyPlan> {
     let steps = Real::from(sweep.steps.max(1));
     let (mut low, mut high) = (sweep.start, sweep.stop);
@@ -527,10 +523,12 @@ fn frequencies(sweep: &Sweep) -> SpiceResult<FrequencyPlan> {
             if high <= low {
                 high = 10. * low;
             }
-            (
-                (steps * (high / low).log10() + 1.01).trunc(),
-                10f64.powf(1. / steps),
-            )
+            #[expect(
+                clippy::suboptimal_flops,
+                reason = "count_steps truncates a discrete sweep length: 3 * log10(4.6060996915966586) + 1.01 is 3 separately rounded but 2.9999999999999996 fused"
+            )]
+            let count = (steps * (high / low).log10() + 1.01).trunc();
+            (count, 10f64.powf(1. / steps))
         }
         Stepping::Octave => {
             if low <= 0. {
@@ -539,10 +537,14 @@ fn frequencies(sweep: &Sweep) -> SpiceResult<FrequencyPlan> {
             if high <= low {
                 high = 2. * low;
             }
-            (
-                (steps * (high / low).ln() / LOG2E + 1.01).trunc(),
-                2f64.powf(1. / steps),
-            )
+            // Preserve the reference libm power operation instead of
+            // changing the rounded frequency grid to exp2.
+            #[expect(
+                clippy::suboptimal_flops,
+                reason = "reference octave sweep uses pow(2, 1/steps); keep the original frequency rounding"
+            )]
+            let factor = 2f64.powf(1. / steps);
+            ((steps * (high / low).ln() / LOG2E + 1.01).trunc(), factor)
         }
     };
     if !count.is_finite() || count > Real::from(MAX_POINTS) {
@@ -2401,6 +2403,8 @@ impl ParameterWalk<'_> {
 
 #[cfg(test)]
 mod tests {
+    use ngspice_conformance::arithmetic as oracle_math;
+
     use super::{Output, Stepping, frequencies, parse, scan};
 
     fn tokens(text: &str) -> Vec<String> {
@@ -2446,16 +2450,23 @@ mod tests {
         let p = 1.2e-14;
         let gain: f64 = -9.585_764_503_17e11;
         let baseline = (gain * p).next_up();
-        let (value, _) =
-            conditioned_derivative(p, |point| Ok(Some(Complex::real(gain * point - baseline))))
-                .unwrap()
-                .unwrap();
+        let (value, _) = conditioned_derivative(p, |point| {
+            Ok(Some(Complex::real(oracle_math::product_sub(
+                gain, point, baseline,
+            ))))
+        })
+        .unwrap()
+        .unwrap();
         assert!(((value.re - gain) / gain).abs() < 1e-10);
 
         // A nonzero mean slope must not hide a genuine cusp.
         assert!(
             conditioned_derivative(0., |point| {
-                Ok(Some(Complex::real(3. * point + point.abs())))
+                Ok(Some(Complex::real(oracle_math::product_add(
+                    3.,
+                    point,
+                    point.abs(),
+                ))))
             })
             .unwrap()
             .is_none()
@@ -2516,7 +2527,7 @@ mod tests {
         let mut result = [Complex::ZERO; 3];
         perturbed
             .visit_products(&x, |row, [real, imaginary]| {
-                result[row] = Complex::new(real.total(), imaginary.total())
+                result[row] = Complex::new(real.total(), imaginary.total());
             })
             .unwrap();
         assert_eq!(result, [Complex::real(1.), Complex::ZERO, Complex::ZERO]);
@@ -2527,7 +2538,7 @@ mod tests {
             .unwrap()
             .negate()
             .visit_products(&x, |row, [real, imaginary]| {
-                result[row] = Complex::new(real.total(), imaginary.total())
+                result[row] = Complex::new(real.total(), imaginary.total());
             })
             .unwrap();
         assert_eq!(result, [Complex::ZERO; 3]);
@@ -2630,7 +2641,7 @@ mod tests {
         let mut seen = Vec::new();
         perturbed
             .visit_products(&[Complex::real(1.); 4], |row, [real, imaginary]| {
-                seen.push((row, Complex::new(real.total(), imaginary.total())))
+                seen.push((row, Complex::new(real.total(), imaginary.total())));
             })
             .unwrap();
         assert_eq!(
@@ -2692,7 +2703,7 @@ mod tests {
         ));
         let capacity = tainted.capacity();
         mask_nonfinite(&mut rhs, &blocks, &mut tainted);
-        assert!(tainted.is_empty());
+        assert_eq!(tainted, [] as [bool; 0]);
         assert_eq!(tainted.capacity(), capacity);
         assert!(!probe_tainted(Probe::Current { row: 0 }, &blocks, &tainted));
         assert!(rhs.is_finite());
@@ -2780,13 +2791,17 @@ mod tests {
             stepping: super::Stepping::Decade,
             steps: 3,
             start: 1.,
-            stop: 4.6060996915966586,
+            stop: 4.606_099_691_596_658_6,
         };
         // On platforms whose log10 differs, still check the grid policy
         // against the separately rounded product on that platform.
         let scaled = 3. * sweep.stop.log10();
         let want = (scaled + 1.01).trunc();
-        assert_eq!(super::frequencies(&sweep).unwrap().len() as f64, want);
+        assert_eq!(
+            oracle_math::exact_integer(super::frequencies(&sweep).unwrap().len())
+                .expect("reference integer fits binary64"),
+            want
+        );
     }
 
     #[test]

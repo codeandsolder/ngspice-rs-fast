@@ -3,7 +3,9 @@
 //! charge also writes QBS/QBD (no integration here).
 use std::cmp::Ordering;
 
-use super::{DEXP, EXP_THRESHOLD, Instance, LoadCkt, MIN_EXP, Model, SizeParam, state};
+use super::{
+    EXP_THRESHOLD, Instance, LoadCkt, MIN_EXP, Model, SizeParam, limited_exponential, state,
+};
 use crate::devices::bsim_physics::{JunctionCapacitance, JunctionDepletion};
 use crate::devices::nonlinear::exponential_junction_at_argument;
 use crate::maths::taylor::{Constitutive, branch_call};
@@ -250,7 +252,7 @@ fn reverse_tunneling<S: Constitutive>(
     // quotient partials at very large reverse bias. Use it to lift the
     // original rounded argument rather than differentiating the quotient.
     let argument = voltage.compose_derivative(value, &derivative.clone().scale(-1.));
-    let (exponential, slope) = DEXP(argument.clone());
+    let (exponential, slope) = limited_exponential(argument.clone());
     let difference = if argument.primal().abs() < 0.5 {
         argument.exp_m1()
     } else {
@@ -320,20 +322,29 @@ struct Junction {
     capacitance: JunctionDepletion,
 }
 
+/// Keep the same separately rounded geometry products and ordered sum
+/// as temperature preparation, which sets the limiting continuations.
+fn saturation_current(geometry: [f64; 3], density: [f64; 3]) -> f64 {
+    let [area, perimeter, gate_perimeter] = geometry;
+    if area <= 0. && perimeter <= 0. {
+        return 0.;
+    }
+    let area_current = area * density[0];
+    let sidewall_current = perimeter * density[1];
+    let gate_current = gate_perimeter * density[2];
+    (area_current + sidewall_current) + gate_current
+}
+
 impl Junction {
-    #[expect(
-        clippy::suboptimal_flops,
-        reason = "ordered saturation-current geometry products must match temperature preparation of the limiting continuations"
-    )]
     fn source(model: &Model, here: &Instance, size: &SizeParam) -> Self {
-        let gate_perimeter = size.weffCJ * here.nf;
-        let saturation = if here.Aseff <= 0. && here.Pseff <= 0. {
-            0.
-        } else {
-            here.Aseff * model.SjctTempSatCurDensity
-                + here.Pseff * model.SjctSidewallTempSatCurDensity
-                + gate_perimeter * model.SjctGateSidewallTempSatCurDensity
-        };
+        let saturation = saturation_current(
+            [here.Aseff, here.Pseff, size.weffCJ * here.nf],
+            [
+                model.SjctTempSatCurDensity,
+                model.SjctSidewallTempSatCurDensity,
+                model.SjctGateSidewallTempSatCurDensity,
+            ],
+        );
         Self {
             diode: JunctionDiode {
                 saturation,
@@ -376,19 +387,15 @@ impl Junction {
         }
     }
 
-    #[expect(
-        clippy::suboptimal_flops,
-        reason = "ordered saturation-current geometry products must match temperature preparation of the limiting continuations"
-    )]
     fn drain(model: &Model, here: &Instance, size: &SizeParam) -> Self {
-        let gate_perimeter = size.weffCJ * here.nf;
-        let saturation = if here.Adeff <= 0. && here.Pdeff <= 0. {
-            0.
-        } else {
-            here.Adeff * model.DjctTempSatCurDensity
-                + here.Pdeff * model.DjctSidewallTempSatCurDensity
-                + gate_perimeter * model.DjctGateSidewallTempSatCurDensity
-        };
+        let saturation = saturation_current(
+            [here.Adeff, here.Pdeff, size.weffCJ * here.nf],
+            [
+                model.DjctTempSatCurDensity,
+                model.DjctSidewallTempSatCurDensity,
+                model.DjctGateSidewallTempSatCurDensity,
+            ],
+        );
         Self {
             diode: JunctionDiode {
                 saturation,
@@ -537,6 +544,8 @@ impl Junctions {
 
 #[cfg(test)]
 mod tests {
+    use ngspice_conformance::arithmetic as oracle_math;
+
     use super::*;
 
     fn diode() -> JunctionDiode {
@@ -548,7 +557,12 @@ mod tests {
             breakdown_at_zero: 0.5,
             forward_voltage: 0.1,
             forward_current: 1e-12 * (0.1_f64 / 0.026).exp(),
-            forward_slope: 1e-12 * ((0.1_f64 / 0.026).exp() + 0.5 * (-0.1_f64 / 0.026).exp())
+            forward_slope: 1e-12
+                * (oracle_math::add_product(
+                    (0.1_f64 / 0.026).exp(),
+                    0.5,
+                    (-0.1_f64 / 0.026).exp(),
+                ))
                 / 0.026,
             reverse_voltage: -1.,
             reverse_current: 1e-5,
@@ -598,7 +612,7 @@ mod tests {
 
     fn close(actual: f64, expected: f64, absolute: f64) {
         assert!(
-            (actual - expected).abs() <= absolute + 8e-12 * expected.abs(),
+            (actual - expected).abs() <= oracle_math::add_product(absolute, 8e-12, expected.abs()),
             "{actual:.17e} != {expected:.17e}"
         );
     }
@@ -776,8 +790,8 @@ mod tests {
                         } else {
                             (arg.exp(), arg.exp())
                         };
-                        expected_current -= density * (value - 1.);
-                        expected_slope += density * gradient * derivative;
+                        expected_current -= oracle_math::product(density, value - 1.);
+                        expected_slope += oracle_math::product(density * gradient, derivative);
                     }
                     close(sample(&current.inner.value, time), expected_current, 1e-26);
                     close(sample(&slope.inner.value, time), expected_slope, 1e-26);

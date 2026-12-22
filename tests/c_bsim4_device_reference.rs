@@ -4,6 +4,9 @@
 //! multiply-adds, so this checks agreement to 1e-6 relative; bit-exactness is
 //! judged against the FMA-free oracle with `fidelity-tools` (see
 //! `docs/port/BSIM.md`) and pinned offline in `bsim4_device.rs`.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_conformance::ngspice::Scratch;
 use ngspice_conformance::process::{ProcessLimits, run};
 use std::fs;
@@ -69,7 +72,14 @@ const VARIANTS: &[(&str, &str)] = &[
 
 const ANALYSES: &[(&str, &str)] = &[
     ("op", ".op"),
-    ("dc", ".dc vg 0 1.1 0.1"),
+    // A constitutive-law comparison must use a converged DC solution.
+    // The pinned C default RDSMOD=1 sweep can stop 3.09 uV away from its
+    // own tight independent OP at VG=.9 V. Use the same tighter Newton
+    // criteria in both solvers; leave the vector comparison budget intact.
+    (
+        "dc",
+        ".options reltol=1e-10 abstol=1e-15 vntol=1e-12\n.dc vg 0 1.1 0.1",
+    ),
     ("ac", ".ac dec 3 1e3 1e11"),
     ("noise", ".noise v(d) vg dec 3 1e3 1e10"),
     ("pz", ".pz g 0 d 0 vol pz"),
@@ -163,7 +173,11 @@ fn compare(c: &Plot, rust: &Plot, label: &str) {
             .fold(0.0, f64::max);
         // Picoamp branch currents are gmin-level cancellations, which the
         // FMA build moves by ~1e-18 A.
-        let floor = 1e-6 * scale + if name.starts_with("i(") { 1e-15 } else { 1e-30 };
+        let floor = oracle_math::product_add(
+            1e-6,
+            scale,
+            if name.starts_with("i(") { 1e-15 } else { 1e-30 },
+        );
         if transient {
             let times = c.column("time").unwrap();
             for (time, value) in times.iter().zip(expected) {
@@ -174,7 +188,8 @@ fn compare(c: &Plot, rust: &Plot, label: &str) {
                 let at = actual[k - 1].re
                     + (actual[k].re - actual[k - 1].re) * (time.re - t0) / (t1 - t0);
                 assert!(
-                    (at - value.re).abs() <= 1e-3 * value.re.abs() + 1e-6 * scale + 1e-30,
+                    (at - value.re).abs()
+                        <= oracle_math::product_add(1e-3, value.re.abs(), 1e-6 * scale) + 1e-30,
                     "{label} {name} at {:e}: port {at:e}, C {:e}",
                     time.re,
                     value.re
@@ -186,7 +201,7 @@ fn compare(c: &Plot, rust: &Plot, label: &str) {
         for (k, (a, e)) in actual.iter().zip(expected).enumerate() {
             for (x, y, part) in [(a.re, e.re, "re"), (a.im, e.im, "im")] {
                 assert!(
-                    (x - y).abs() <= 1e-6 * y.abs() + floor,
+                    (x - y).abs() <= oracle_math::product_add(1e-6, y.abs(), floor),
                     "{label} {name}[{k}].{part}: port {x:e}, C {y:e}"
                 );
             }
@@ -214,6 +229,40 @@ fn bsim4_mode_and_analysis_matrix_matches_c() {
         let deck = inverter(extra);
         let c = c_plots(&binary, &deck, &label);
         compare(&c[0], &rust_plots(&deck)[0], &label);
+    }
+}
+
+/// The reference sweep must agree with independent operating points, not
+/// merely with another continuation trajectory. Test both sweep directions
+/// at the original failing bias, using a convergence budget tighter than
+/// the vector comparison and no change to the device equations.
+#[test]
+#[ignore = "requires absolute NGSPICE_BIN; independent RDSMOD=1 DC convergence"]
+fn rdsmod_dc_continuation_matches_independent_operating_point() {
+    let binary = PathBuf::from(std::env::var_os("NGSPICE_BIN").expect("set NGSPICE_BIN"));
+    assert!(binary.is_absolute());
+    let criteria = ".options reltol=1e-10 abstol=1e-15 vntol=1e-12";
+    let at_bias = amplifier("rdsmod=1", &format!("{criteria}\n.op"))
+        .replace("vg g 0 dc 0.7 ac 1", "vg g 0 dc 0.9 ac 1");
+    let reference = c_plots(&binary, &at_bias, "rdsmod1-independent-op");
+    let rust_op = rust_plots(&at_bias);
+    compare(&reference[0], &rust_op[0], "rdsmod1-independent-op");
+    for (label, card, row) in [
+        ("rdsmod1-ascending", ".dc vg 0 1.1 0.1", 9),
+        ("rdsmod1-descending", ".dc vg 1.1 0 -0.1", 2),
+    ] {
+        let deck = amplifier("rdsmod=1", &format!("{criteria}\n{card}"));
+        let oracle = c_plots(&binary, &deck, label);
+        let port = rust_plots(&deck);
+        compare(&oracle[0], &port[0], label);
+        for (circuit, plot) in [("C", &oracle[0]), ("Rust", &port[0])] {
+            let at = plot.value("v(d)", row).unwrap().re;
+            let expected = reference[0].value("v(d)", 0).unwrap().re;
+            assert!(
+                (at - expected).abs() <= 1e-9,
+                "{label} {circuit}: {at:.17e} vs independent C OP {expected:.17e}"
+            );
+        }
     }
 }
 
@@ -395,7 +444,7 @@ fn edge_kcl(plot: &Plot, label: &str) {
             let scale: f64 = components.iter().map(|x| x.abs()).sum();
             let residual: f64 = components.iter().sum();
             assert!(
-                residual.abs() <= 1e-10 * scale + 1e-15,
+                residual.abs() <= oracle_math::product_add(1e-10, scale, 1e-15),
                 "{label}: KCL {index}: {components:?}"
             );
         }
@@ -422,7 +471,7 @@ fn asymmetric_gidl_gisl_both_polarities_and_modes_match_c() {
                     // mode-one enhancement clamp independently.
                     let body_sweep = format!(
                         ".save all @m1[igidl] @m1[igisl]\n.dc vb {} {} {}",
-                        polarity * -1.,
+                        -polarity,
                         polarity * 0.1,
                         polarity * 0.05
                     );
@@ -518,7 +567,7 @@ fn compare_refined_transient(coarse: &Plot, fine: &Plot, rust: &Plot, label: &st
     let rust_grid = times(rust);
     assert!(coarse_grid.len() > rust_grid.len());
     assert!(fine_grid.len() > coarse_grid.len());
-    assert!(!rust_grid.is_empty());
+    assert_ne!(rust_grid, [] as [f64; 0]);
     assert_eq!(rust_grid[0].to_bits(), fine_grid[0].to_bits());
     assert!((rust_grid[rust_grid.len() - 1] - fine_grid[fine_grid.len() - 1]).abs() <= 1e-24);
     for variable in fine.variables() {

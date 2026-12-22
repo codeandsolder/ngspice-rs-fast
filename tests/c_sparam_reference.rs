@@ -25,6 +25,8 @@
 //!   cargo test -p ngspice-rs --test c_sparam_reference -- --ignored
 //! ```
 
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_conformance::fixtures::DeckInputs;
 use ngspice_conformance::ngspice::{BATCH_REFERENCE, Ngspice, Scratch};
 use ngspice_conformance::process::{ProcessLimits, run};
@@ -92,7 +94,7 @@ fn compare_with_bound(name: &str, inputs: &DeckInputs<'_>, singular_z: bool, rel
         assert_eq!(
             sorted_names(got)
                 .into_iter()
-                .filter(|name| relative != 1e-6
+                .filter(|name| !oracle_math::equal(relative, 1e-6)
                     || !(name.starts_with("v(q1#") || name.starts_with("v(m1#")))
                 .collect::<Vec<_>>(),
             sorted_names(want),
@@ -129,12 +131,15 @@ fn compare_with_bound(name: &str, inputs: &DeckInputs<'_>, singular_z: bool, rel
                 let difference = (*a - reference).magnitude();
                 assert!(
                     difference
-                        <= relative * reference.magnitude()
-                            + if variable.name.starts_with("i(Cy_") {
+                        <= oracle_math::product_add(
+                            relative,
+                            reference.magnitude(),
+                            if variable.name.starts_with("i(Cy_") {
                                 1e-30
                             } else {
                                 1e-12
-                            },
+                            }
+                        ),
                     "{name}: {} '{}' point {point}: {a} != {b}",
                     want.plotname,
                     variable.name
@@ -314,9 +319,17 @@ fn power_port_load_order_matches_c() {
         let plot = &raw.plots[0].plot;
         for point in 0..plot.point_count() {
             let t = plot.value("time", point).unwrap().re;
-            let baseline = 0.2 + 2000. * t.min(50e-6);
-            let two = baseline + 0.2_f64.sqrt() * (2. * std::f64::consts::PI * 1e3 * t).cos();
-            let one = two + 0.4_f64.sqrt() * (2. * std::f64::consts::PI * 2e3 * t).cos();
+            let baseline = oracle_math::add_product(0.2, 2000., t.min(50e-6));
+            let two = oracle_math::add_product(
+                baseline,
+                0.2_f64.sqrt(),
+                (2. * std::f64::consts::PI * 1e3 * t).cos(),
+            );
+            let one = oracle_math::add_product(
+                two,
+                0.4_f64.sqrt(),
+                (2. * std::f64::consts::PI * 2e3 * t).cos(),
+            );
             for (name, expected) in [("v(v2#res)", two), ("v(v1#res)", one), ("v(n)", one)] {
                 let actual = plot.value(name, point).unwrap().re;
                 assert!(

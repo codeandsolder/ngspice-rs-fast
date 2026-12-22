@@ -562,17 +562,13 @@ mod tests {
                     let scale = expected.re.abs().max(expected.im.abs()).max(1.);
                     assert!(
                         (actual.re - expected.re).abs() <= 2e-12 * scale,
-                        "{} at row {row}: {:?} != {:?}",
-                        var.name,
-                        actual,
-                        expected
+                        "{} at row {row}: {actual:?} != {expected:?}",
+                        var.name
                     );
                     assert!(
                         (actual.im - expected.im).abs() <= 2e-12 * scale,
-                        "{} at row {row}: {:?} != {:?}",
-                        var.name,
-                        actual,
-                        expected
+                        "{} at row {row}: {actual:?} != {expected:?}",
+                        var.name
                     );
                 }
                 row += 1;
@@ -645,7 +641,7 @@ mod tests {
         let mut circuit = config.circuit(&netlist).unwrap();
         let request = config.plan_for(&netlist.analyses[0]).unwrap();
         let plot = request.run(&mut circuit, &config.context()).unwrap();
-        for (row, reference) in [-4.5, 1.9951733971375833, 1.9999995498230105]
+        for (row, reference) in [-4.5, 1.995_173_397_137_583_3, 1.999_999_549_823_010_5]
             .into_iter()
             .enumerate()
         {

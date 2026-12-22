@@ -4,7 +4,7 @@
 //! Loads are disposable; no observation accepts state or advances history.
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::devices::circuit::{PreparedMutualTerms, PreparedPoint, TopologyId};
+use crate::devices::circuit::{PreparedMutualTerms, PreparedPoint, StampOutputs, TopologyId};
 use crate::devices::state::IsolatedState;
 use crate::devices::traits::{IsolatedRhs, StampRhs};
 use crate::devices::{Circuit, Forcing, LoadRequest, ModelContext, PreparedRun, TrialState};
@@ -380,11 +380,16 @@ impl PointLoads<'_, '_> {
                 layout.device,
                 device,
                 self.request,
-                &mut work.matrix,
-                StampRhs::isolated(&mut work.rhs),
-                states,
+                StampOutputs {
+                    matrix: &mut work.matrix,
+                    rhs: StampRhs::isolated(&mut work.rhs),
+                },
+                states.with_ltra(
+                    self.ltra.as_deref_mut(),
+                    self.request.history,
+                    layout.device,
+                ),
                 self.mutual.as_deref().unwrap_or(&[]),
-                self.ltra.as_deref_mut(),
             );
             work.state.clear();
             stamped?;
@@ -1036,7 +1041,7 @@ mod tests {
             let cached = run.observation_work.borrow();
             let workspace = cached.as_ref().unwrap();
             assert_eq!(workspace.loaded.len(), 1);
-            assert!(workspace.loaded[0].currents.is_empty());
+            assert_eq!(workspace.loaded[0].currents, [] as [f64; 0]);
         }
         let selected = run
             .observe_real_selected(&request, &[], None, None, &[5, 6, 7, 8])
@@ -1403,14 +1408,14 @@ mod tests {
             let stored = run.observation_work.borrow();
             let work = stored.as_ref().unwrap();
             assert_eq!(work.loaded[0].epoch, work.epoch);
-            assert!(!work.loaded[0].currents.is_empty());
-            assert!(work.loaded[1].currents.is_empty());
+            assert_ne!(work.loaded[0].currents, [] as [f64; 0]);
+            assert_eq!(work.loaded[1].currents, [] as [f64; 0]);
             assert_eq!(work.loaded[1].epoch, 0);
         }
-        assert!(
+        assert_eq!(
             run.observe_real_selected(&request, &[], None, None, &[])
-                .unwrap()
-                .is_empty()
+                .unwrap(),
+            [] as [Complex; 0]
         );
         assert_eq!([first.get(), second.get()], [baseline[0] + 1, baseline[1]]);
         assert_eq!(
@@ -1429,10 +1434,9 @@ mod tests {
             assert_eq!(work.loaded[1].epoch, work.epoch);
             assert!(work.loaded.iter().all(|load| !load.currents.is_empty()));
         }
-        assert!(
-            run.observe_parameters_selected(&model, &[])
-                .unwrap()
-                .is_empty()
+        assert_eq!(
+            run.observe_parameters_selected(&model, &[]).unwrap(),
+            [] as [Complex; 0]
         );
         assert!(run.observe_parameters_selected(&model, &[2]).is_err());
     }

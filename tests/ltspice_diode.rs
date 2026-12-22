@@ -1,4 +1,7 @@
 //! Independent source-family, topology and electrical witnesses for #258.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
@@ -136,9 +139,9 @@ fn ordered_level_dispatch_is_lexically_resolved_and_not_native_d() -> Result<()>
         let result = plots(&deck)?;
         let current = result[0].value("i(vx)", 0).context("current")?;
         let (g, b) = if is_fn {
-            (2.005_899_841_882_474e-14, 21.696674529336967)
+            (2.005_899_841_882_474e-14, 21.696_674_529_336_967)
         } else {
-            (0.500000000000001, 0.)
+            (0.500_000_000_000_001, 0.)
         };
         close(level, -current.re, g, 1e-8, 1e-20)?;
         close(level, -current.im, b, 1e-8, 1e-20)?;
@@ -150,14 +153,14 @@ fn ordered_level_dispatch_is_lexically_resolved_and_not_native_d() -> Result<()>
     close(
         "scoped FN",
         -result[0].value("i(v1)", 0).context("i(v1)")?.im,
-        21.696674529336967,
+        21.696_674_529_336_967,
         1e-8,
         1e-20,
     )?;
     close(
         "scoped ideal",
         -result[0].value("i(v2)", 0).context("i(v2)")?.re,
-        0.500000000000001,
+        0.500_000_000_000_001,
         1e-8,
         1e-20,
     )?;
@@ -510,8 +513,11 @@ fn fn_transient_charge_matches_vendor() -> Result<()> {
     let capacitance = 12. * 0.345_313_3 / (2. * 50.);
     let current = |voltage: f64, slope: f64| {
         let local = voltage / 2.;
-        12. * local.signum() * 1e10 * (local / 50.).powi(2) * (-50. / local.abs()).exp()
-            + capacitance * slope
+        oracle_math::product_add(
+            12. * local.signum() * 1e10 * (local / 50.).powi(2),
+            (-50. / local.abs()).exp(),
+            capacitance * slope,
+        )
     };
     let slope = |time: f64| {
         if time < 1. {
@@ -756,7 +762,11 @@ fn vp_recovery_transient_storage_reaches_terminal() -> Result<()> {
             let [mode, a, s, t, _, current] = data.as_slice() else {
                 anyhow::bail!("fixture shape")
             };
-            if (*mode != 0.) != uic || *a != area || (*s != 0.) != side || (uic && *t == 0.) {
+            if (*mode != 0.) != uic
+                || !oracle_math::equal(*a, area)
+                || (*s != 0.) != side
+                || (uic && *t == 0.)
+            {
                 continue;
             }
             while row + 1 < plot.point_count()

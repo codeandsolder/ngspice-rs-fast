@@ -452,6 +452,6 @@ mod tests {
         // geo 0, rgeo 1, one finger: no interior diffusion, end Rsh*DMCG/W.
         let r = rdseff_geo(1.0, 0, 1, 0, 2e-6, 10.0, 1e-7, 0., 0., 1, &mut w);
         assert_eq!(r, 10.0 * 1e-7 / (2e-6 * 1.0));
-        assert!(w.is_empty());
+        assert_eq!(w, [] as [String; 0]);
     }
 }

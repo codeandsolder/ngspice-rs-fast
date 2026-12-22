@@ -12,6 +12,8 @@
 //! takes C's timepoints and samples are compared row by row. Ordinary
 //! `cargo test` never needs C.
 
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_conformance::ngspice::Scratch;
 use ngspice_conformance::process::{ProcessLimits, run};
 use std::fs;
@@ -74,7 +76,7 @@ fn same_rows(ours: &Plot, theirs: &Plot, relative: f64, absolute: f64) {
             .enumerate()
         {
             assert!(
-                (*x - y).magnitude() <= relative * y.magnitude() + absolute,
+                (*x - y).magnitude() <= oracle_math::product_add(relative, y.magnitude(), absolute),
                 "{name}[{k}]: port {x:?}, C {y:?}"
             );
         }

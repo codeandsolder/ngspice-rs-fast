@@ -109,19 +109,26 @@ fn hfet2_zero_drain_has_regular_integer_power_one_sided_germs() -> SpiceResult<(
 /// Independent scalar quadrature of each non-exact one-form along a
 /// rectangle, with no numerical integration companion in the oracle.
 fn expected_loop(family: &str, pol: f64, model: &str) -> SpiceResult<([f64; 2], [f64; 2])> {
-    let c = Circuit::from_netlist(&deck(&format!(
+    let device_circuit = Circuit::from_netlist(&deck(&format!(
         "z1 d g 0 zz l=1u w=10u\n.model zz {family}({model})"
     ))?)?;
-    let row = |name| c.unknowns().node_row(c.nodes().get(name).unwrap()).unwrap();
+    let row = |name| {
+        device_circuit
+            .unknowns()
+            .node_row(device_circuit.nodes().get(name).unwrap())
+            .unwrap()
+    };
     let [g, d] = ["g", "d"].map(row);
     let context = ModelContext::default();
     let caps = |gs: f64, gd: f64| -> SpiceResult<[f64; 2]> {
-        let mut x = Vector::zeros(c.unknown_count());
-        x.set(g, pol * gs)?;
-        x.set(d, pol * (gs - gd))?;
-        let e = c.small_signal_system(&context, &x)?.e;
-        let gd = -e.get(g, d);
-        Ok([e.get(g, g) - gd, gd])
+        let mut state_vector = Vector::zeros(device_circuit.unknown_count());
+        state_vector.set(g, pol * gs)?;
+        state_vector.set(d, pol * (gs - gd))?;
+        let capacitance = device_circuit
+            .small_signal_system(&context, &state_vector)?
+            .e;
+        let gd = -capacitance.get(g, d);
+        Ok([capacitance.get(g, g) - gd, gd])
     };
     physical_rate::rectangle(caps, [0.4, 0.9, -0.5, -0.1])
 }

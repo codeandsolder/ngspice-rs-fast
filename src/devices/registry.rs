@@ -400,7 +400,7 @@ impl Registry {
 
 #[cfg(test)]
 mod tests {
-    use super::{DeviceEntry, DeviceSupport, Registry};
+    use super::{DeviceEntry, DeviceFactory, DeviceSupport, Registry};
     use crate::devices::traits::Device;
     use crate::netlist::RawCard;
     use crate::netlist::source::parse_deck_text;
@@ -529,7 +529,7 @@ mod tests {
         #[derive(Debug)]
         struct Nothing;
         impl Device for Nothing {
-            fn name(&self) -> &str {
+            fn name(&self) -> &'static str {
                 "nothing"
             }
             fn designator(&self) -> char {
@@ -545,12 +545,7 @@ mod tests {
                 Ok(())
             }
         }
-        fn factory(
-            _card: &RawCard,
-            _nodes: &mut crate::primitives::NodeTable,
-        ) -> crate::primitives::SpiceResult<Box<dyn Device>> {
-            Ok(Box::new(Nothing))
-        }
+        let factory: DeviceFactory = |_, _| Ok(Box::new(Nothing));
 
         let mut registry = Registry::with_builtins();
         let replaced = registry.register(DeviceEntry {

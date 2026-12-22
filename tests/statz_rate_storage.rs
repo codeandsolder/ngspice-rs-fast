@@ -1,4 +1,7 @@
 //! Independent Statz charge, Hessian, and closed-bias-loop witnesses.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_rs::analysis::RunConfig;
 use ngspice_rs::devices::{Circuit, Limit, ModelContext, TransientTiming};
 use ngspice_rs::maths::Vector;
@@ -43,14 +46,14 @@ fn oracle_on_side(
     let high = 0.5 * (gs + gd + span);
     let low = 0.5 * (gs + gd - span);
     let weights = [
-        0.5 * (1. + difference / span),
+        oracle_math::product(0.5, 1. + difference / span),
         0.5 * (1. - difference / span),
     ];
     let high_curvature = 0.5 * width * width / span.powi(3);
     let threshold_difference = high - VTO;
     let threshold_span = threshold_difference.hypot(0.2);
     let bounded = 0.5 * (high + VTO + threshold_span);
-    let slope = 0.5 * (1. + threshold_difference / threshold_span);
+    let slope = oracle_math::product(0.5, 1. + threshold_difference / threshold_span);
     let curvature = 0.02 / threshold_span.powi(3);
     let (depletion, slope_q, curvature_q) = if cgs == 0. {
         (0., 0., 0.)
@@ -58,7 +61,7 @@ fn oracle_on_side(
         let voltage = bounded.min(0.5);
         let root = (1. - voltage / pb).sqrt();
         (
-            cgs * (2. * pb * (1. - root) + (bounded - voltage) / root),
+            cgs * (oracle_math::product_add(2. * pb, 1. - root, (bounded - voltage) / root)),
             cgs / root,
             if below_clamp.unwrap_or(bounded < 0.5) {
                 cgs / (2. * pb * root.powi(3))
@@ -67,8 +70,8 @@ fn oracle_on_side(
             },
         )
     };
-    let first = slope_q * slope - cgd;
-    let second = curvature_q * slope * slope + slope_q * curvature;
+    let first = oracle_math::product_sub(slope_q, slope, cgd);
+    let second = oracle_math::product_add(curvature_q * slope, slope, slope_q * curvature);
     Charge {
         total: cgd.mul_add(low, depletion),
         partials: weights.map(|w| first.mul_add(w, cgd)),
@@ -85,7 +88,7 @@ fn oracle_on_side(
 
 fn close(actual: f64, expected: f64, absolute: f64) {
     assert!(
-        (actual - expected).abs() <= absolute + 2e-12 * expected.abs(),
+        (actual - expected).abs() <= oracle_math::add_product(absolute, 2e-12, expected.abs()),
         "{actual:e} != {expected:e}"
     );
 }
@@ -228,10 +231,11 @@ fn loop_charge(family: &str, pol: f64, method: &str, step: &str) -> SpiceResult<
 #[test]
 fn closed_statz_bias_loop_preserves_total_charge_but_changes_its_partition() -> SpiceResult<()> {
     let [a, b, c, d] = [-1.2, -0.8, -1.9, -1.4];
-    let q = |gs, gd| oracle([gs, gd], [5e-12, 1e-12], 1.2).total;
+    let charge_at_bias = |gs, gd| oracle([gs, gd], [5e-12, 1e-12], 1.2).total;
     // Integrate each straight segment exactly using the total-charge
     // potential: only the branch whose drive changes accumulates charge.
-    let expected = q(b, c) - q(a, c) + q(a, d) - q(b, d);
+    let expected =
+        charge_at_bias(b, c) - charge_at_bias(a, c) + charge_at_bias(a, d) - charge_at_bias(b, d);
     assert!(expected.abs() > 1e-14);
     for (family, pol) in [("nmf", 1.), ("pmf", -1.)] {
         for method in ["trap", "gear"] {

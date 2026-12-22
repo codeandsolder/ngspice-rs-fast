@@ -1353,9 +1353,10 @@ mod tests {
             .resolve()
             .is_err()
         );
+        let scaled_degrees = 105. * std::f64::consts::PI;
         assert_eq!(
             crate::devices::functions::phase_radians(123_456_789_012_345.).to_bits(),
-            (105. * std::f64::consts::PI / 180.).to_bits()
+            (scaled_degrees / 180.).to_bits()
         );
     }
 

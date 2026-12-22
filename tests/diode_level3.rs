@@ -1,5 +1,8 @@
 //! Native LEVEL=3 diode setup and charge against independent ngspice-47
-//! measurements. See docs/port/M4_NONLINEAR.md for the geometry conventions.
+//! measurements. See `docs/port/M4_NONLINEAR.md` for the geometry conventions.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_rs::{
     analysis::{AnalysisInput, Plot, RunConfig},
     netlist::{Parser, source::parse_deck_text},
@@ -20,7 +23,7 @@ fn simulate(body: &str, observations: &[String]) -> anyhow::Result<Plot> {
 
 fn close(got: f64, expected: f64, relative: f64, absolute: f64) {
     assert!(
-        (got - expected).abs() <= relative * expected.abs() + absolute,
+        (got - expected).abs() <= oracle_math::product_add(relative, expected.abs(), absolute),
         "{got:.17e} != {expected:.17e}"
     );
 }
@@ -45,8 +48,8 @@ fn setup_geometry_and_overlap_match_c_ac() -> anyhow::Result<()> {
         ],
     )?;
     for (name, expected) in [
-        ("@d1[area]", 0.175),
-        ("@d1[pj]", 2.4),
+        ("@d1[area]", 0.0875),
+        ("@d1[pj]", 1.2),
         ("@d2[area]", 6.),
         ("@d2[pj]", 10.),
     ] {
@@ -58,8 +61,8 @@ fn setup_geometry_and_overlap_match_c_ac() -> anyhow::Result<()> {
         for (name, g, b) in [
             (
                 "i(v1)",
-                -1.135_318_431_488_934e-12,
-                -0.377_522_226_536_686_55,
+                -1.067_659_215_744_467e-12,
+                -0.377_522_195_277_839_6,
             ),
             (
                 "i(v2)",
@@ -115,14 +118,22 @@ fn overlap_charge_integrates_in_transient() -> anyhow::Result<()> {
         let t = plot.value("time", row).unwrap().re;
         let v = plot.value("v(a)", row).unwrap().re;
         let i = plot.value("i(v1)", row).unwrap().re;
-        let dc =
-            1e-14 * (v / (1.380_648_52e-23 / 1.602_176_620_8e-19 * 300.15)).exp_m1() + 1e-12 * v;
+        let dc = oracle_math::product_add(
+            1e-14,
+            (v / (1.380_648_52e-23 / 1.602_176_620_8e-19 * 300.15)).exp_m1(),
+            1e-12 * v,
+        );
         if (1.2e-6..1.8e-6).contains(&t) {
             // The independent C trapezoidal waveform has a 3.0596 fA
             // alternating residual about this exact ramp current. Check
             // its envelope as well as the integrated mean below.
-            close(i, -(dc + capacitance * 1e5), 0., 3.1e-15);
-            ramp_residual += i + dc + capacitance * 1e5;
+            close(
+                i,
+                -(oracle_math::add_product(dc, capacitance, 1e5)),
+                0.,
+                3.1e-15,
+            );
+            ramp_residual += oracle_math::add_product(i + dc, capacitance, 1e5);
             ramp_points += 1;
         } else if (2.2e-6..2.8e-6).contains(&t) {
             close(i, -dc, 1e-5, 1e-15);
@@ -159,7 +170,7 @@ fn prepared_hspice_diode_executes_native_level_three() -> anyhow::Result<()> {
     for artifact in bundle.artifacts() {
         std::fs::write(dir.path().join(&artifact.filename), &artifact.bytes)?;
     }
-    let n = Parser::new().parse_file(&dir.path().join(&bundle.primary.filename))?;
+    let n = Parser::new().parse_file(dir.path().join(&bundle.primary.filename))?;
     let config = RunConfig::from_netlist(&n)?;
     let mut circuit = config.circuit(&n)?;
     let got = config
@@ -187,9 +198,9 @@ fn overlap_changes_noise_transfer_not_the_physical_generators() -> anyhow::Resul
         &[],
     )?;
     for (row, want) in [
-        3.026_705_520_628_365e-12,
-        1.513_352_763_081_742e-12,
-        1.008_901_842_396_169e-12,
+        3.026_705_027_771_285e-12,
+        1.513_352_516_653_202_2e-12,
+        1.008_901_678_110_475_6e-12,
     ]
     .into_iter()
     .enumerate()
@@ -202,7 +213,7 @@ fn overlap_changes_noise_transfer_not_the_physical_generators() -> anyhow::Resul
         );
         close(
             plot.value("inoise_spectrum", row).unwrap().re,
-            4.334_185_181_544_273e-8,
+            4.334_183_717_527_856e-8,
             1e-7,
             1e-16,
         );
@@ -211,6 +222,10 @@ fn overlap_changes_noise_transfer_not_the_physical_generators() -> anyhow::Resul
 }
 
 #[test]
+#[expect(
+    clippy::literal_string_with_formatting_args,
+    reason = "braced expressions are SPICE fixture syntax, not Rust format arguments"
+)]
 fn candidate_geometry_and_model_rebinding_matches_fresh_setup() -> anyhow::Result<()> {
     use ngspice_rs::analysis::optimization::parameters::CircuitParameterPlan;
     use ngspice_rs::netlist::eval::EvalBudget;
@@ -269,12 +284,30 @@ fn written_geometry_defaults_and_omitted_oxide_match_c() -> anyhow::Result<()> {
 }
 
 #[test]
+fn degenerate_geometry_uses_single_instance_area_floor() -> anyhow::Result<()> {
+    // Measured with the pinned C reference. Zero width triggers the
+    // area fallback, but does not change perimeter or multiply geometry.
+    let deck = "v1 a 0 0\nv2 b 0 0\nv3 c 0 0\n\
+        d1 a 0 dm w=0 l=3 m=2\nd2 b 0 dm w=0 l=3 m=3\n\
+        d3 c 0 dm w=2 l=3 m=3\n.model dm d(level=3 is=1e-14)\n\
+        .option scale=.1\n.op";
+    let observations = (1..=3)
+        .flat_map(|d| ["area", "pj"].map(|p| format!("@d{d}[{p}]")))
+        .collect::<Vec<_>>();
+    let op = simulate(deck, &observations)?;
+    for (name, expected) in observations.iter().zip([1., 0.6, 1., 0.6, 0.06, 1.]) {
+        close(op.value(name, 0).unwrap().re, expected, 1e-14, 0.);
+    }
+    Ok(())
+}
+
+#[test]
 fn native_geometry_sweep_rebuilds_setup() -> anyhow::Result<()> {
     let deck = "V1 a 0 0.6\nD1 a 0 dm w=2 l=3 m=2\n.model dm d(level=3 is=1e-14 n=1 xw=.5)\n.option scale=.1 reltol=1e-10";
     let sweep = simulate(&format!("{deck}\n.dc @d1[w] 2 4 2"), &[])?;
     // ngspice-47 does not accept @device in .dc. These are independently
-    // measured OP currents before and after alter @d1[w] = 4.
-    for (row, want) in [-4.155_187_073_554_76e-5, -7.479_336_684_398_561e-5]
+    // measured OP currents from fresh decks at each geometry.
+    for (row, want) in [-2.077_593_566_777_378_7e-5, -3.739_668_372_199_274e-5]
         .into_iter()
         .enumerate()
     {
@@ -283,7 +316,21 @@ fn native_geometry_sweep_rebuilds_setup() -> anyhow::Result<()> {
     // Multiple setters on one device must retain the written recipe rather
     // than apply the next geometry change to already-scaled AREA/PJ.
     let sweep = simulate(&format!("{deck}\n.dc @d1[w] 2 4 2 @d1[m] 2 3 1"), &[])?;
-    for (row, (w, m)) in [(2, 2), (4, 2), (2, 3), (4, 3)].into_iter().enumerate() {
+    for (row, (w, m, reference)) in [
+        (2, 2, -2.077_593_566_777_378_7e-5),
+        (4, 2, -3.739_668_372_199_274e-5),
+        (2, 3, -3.116_390_320_166_066_5e-5),
+        (4, 3, -5.609_502_528_298_917_4e-5),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        close(
+            sweep.value("i(v1)", row).unwrap().re,
+            reference,
+            1e-9,
+            1e-15,
+        );
         let fresh = simulate(
             &format!(
                 "V1 a 0 0.6\nD1 a 0 dm w={w} l=3 m={m}\n.model dm d(level=3 is=1e-14 n=1 xw=.5)\n.option scale=.1 reltol=1e-10\n.op"

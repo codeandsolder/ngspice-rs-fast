@@ -8,6 +8,9 @@
 //! reltol with bypass stops about 4e-4 from the root of these sweeps). Every
 //! node voltage and branch current C writes is compared by name at
 //! `1e-6 |C| + 1e-12` per component, the `xtask::compare::NONLINEAR` bound.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_conformance::ngspice::Scratch;
 use ngspice_conformance::process::{ProcessLimits, run};
 use ngspice_rs::analysis::{Plot, RawFile, RunConfig};
@@ -66,7 +69,7 @@ fn compare(tag: &str, deck: &str) {
                 .unwrap_or_else(|| panic!("{tag}: Rust has no {name}"));
             let theirs = c.value(&name, point).unwrap();
             for (a, b) in [(ours.re, theirs.re), (ours.im, theirs.im)] {
-                let bound = 1e-6 * b.abs() + 1e-12;
+                let bound = oracle_math::product_add(1e-6, b.abs(), 1e-12);
                 assert!(
                     (a - b).abs() <= bound,
                     "{tag}: {name}[{point}] Rust {ours:?}, C {theirs:?}, bound {bound:e}"

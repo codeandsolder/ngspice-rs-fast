@@ -672,6 +672,8 @@ pub(super) fn plots(
 
 #[cfg(test)]
 mod tests {
+    use ngspice_conformance::arithmetic as oracle_math;
+
     use super::*;
     use ngspice_rs::analysis::Variable;
 
@@ -878,13 +880,13 @@ mod tests {
                     &mut got.point_mut(point).unwrap()[1].im
                 };
                 let bound = tolerance.bound(*value);
-                *value += 0.5 * bound;
+                *value += oracle_math::product(0.5, bound);
                 plots(&got, &want, &[], tolerance, None, None).unwrap();
                 *if component == "re" {
                     &mut got.point_mut(point).unwrap()[1].re
                 } else {
                     &mut got.point_mut(point).unwrap()[1].im
-                } += 2.0 * bound;
+                } += oracle_math::product(2.0, bound);
                 let error = plots(&got, &want, &[], tolerance, None, None).unwrap_err();
                 assert!(error.contains(&format!("v(out).{component}")), "{error}");
                 assert!(error.contains("first:") && error.contains("worst"));
@@ -1091,7 +1093,7 @@ mod tests {
         let got = pole_zero(&[Complex::real(-0.0); 3], &[Complex::ZERO; 2]);
         let report = roots(&got, &want, POLE_ZERO).unwrap();
         assert!(report.contains("worst error 0.000e0"), "{report}");
-        let mut bad = got.clone();
+        let mut bad = got;
         bad.point_mut(0).unwrap()[0] = Complex::real(f64::from_bits(1));
         assert!(
             roots(&bad, &want, POLE_ZERO)

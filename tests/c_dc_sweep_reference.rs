@@ -1,4 +1,7 @@
 //! Opt-in #35 live C checks; no committed oracle data is overwritten.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_conformance::ngspice::Scratch;
 use ngspice_conformance::process::{ProcessLimits, run};
 use ngspice_rs::analysis::{RawFile, RunConfig};
@@ -79,7 +82,7 @@ fn typed_resistor_temperature_and_nested_source_sweeps_match_c() {
                 let b = want.value(reference, row).unwrap().re;
                 // Static LU/temperature arithmetic, not a relaxed nonlinear bound.
                 assert!(
-                    (a - b).abs() <= 1e-12 * b.abs() + 1e-15,
+                    (a - b).abs() <= oracle_math::product_add(1e-12, b.abs(), 1e-15),
                     "{tag}, {ours}, row {row}: Rust={a:e}, C={b:e}"
                 );
             }

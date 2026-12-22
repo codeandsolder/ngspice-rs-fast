@@ -4,33 +4,9 @@
 //!
 //! Ported statement by statement from BSIM4 4.8.3 (`b4temp.c`, Copyright
 //! (c) 2025 University of California, Educational Community License 2.0);
-//! C's member and local names are kept so the port can be read against it.
+//! Reference member names and equation order are kept so the port can be read against C.
 // Preserve C model branches and ordered setup; cancellation-sensitive
 // physical equations use the conditioned laws documented in BSIM_TEMPERATURE.md.
-#![expect(
-    clippy::similar_names,
-    reason = "C-translated equation symbols keep their original distinct names for source-level audit"
-)]
-#![expect(
-    clippy::float_cmp,
-    reason = "C device branches compare floating-point values exactly, including nonfinite cases"
-)]
-#![expect(
-    clippy::many_single_char_names,
-    reason = "physical-model equation symbols are kept consistent with the ngspice C reference"
-)]
-#![expect(
-    clippy::while_float,
-    reason = "the C iterative floating-point loop must preserve its original termination and rounding order"
-)]
-#![expect(
-    non_snake_case,
-    reason = "preserves upstream C identifiers for equation-by-equation comparison"
-)]
-#![expect(
-    non_upper_case_globals,
-    reason = "constant names intentionally match the reference device equations"
-)]
 
 use super::check::check_model;
 use super::fields::{Instance, Model, SizeParam};
@@ -39,7 +15,7 @@ use crate::devices::bsim_physics::poly_depletion;
 use crate::primitives::numeric::{scale_power, split_power};
 use crate::primitives::{SpiceError, SpiceResult};
 
-const KboQ: f64 = 8.617_087e-5;
+const KBOQ: f64 = 8.617_087e-5;
 const EPS0: f64 = 8.85418e-12;
 const EPSSI: f64 = 1.03594e-10;
 // b4temp.c's own rounded PI, not the platform's.
@@ -47,18 +23,18 @@ const PI: f64 = f64::from_bits(0x4009_21fb_5452_4550);
 const MAX_EXP: f64 = 5.834_617_425e14;
 const MIN_EXP: f64 = 1.713_908_431e-15;
 const EXP_THRESHOLD: f64 = 34.0;
-const Charge_q: f64 = 1.60219e-19;
+const CHARGE_Q: f64 = 1.60219e-19;
 const DELTA: f64 = 1.0E-9;
 /// `const.h` `CHARGE`.
 const CHARGE: f64 = 1.602_176_620_8e-19;
 /// `main.c`: `CONSTroot2 = CONSTsqrt2`.
-const CONSTroot2: f64 = std::f64::consts::SQRT_2;
+const CONST_ROOT2: f64 = std::f64::consts::SQRT_2;
 /// `main.c`: `CONSTvt0 = CONSTboltz * REFTEMP / CHARGE`.
-const CONSTvt0: f64 = 1.380_648_52e-23 * (27.0 + 273.15) / CHARGE;
+const CONST_VT0: f64 = 1.380_648_52e-23 * (27.0 + 273.15) / CHARGE;
 /// `bsim4def.h` `NMOS`.
 const NMOS: i32 = 1;
 /// `bsim4def.h` `BSIM4v48V480`.
-const BSIM4v48V480: i32 = 480;
+const BSIM4_V48_V480: i32 = 480;
 
 // C's libm calls, under C's names so the port reads as the C does.
 fn exp(x: f64) -> f64 {
@@ -84,7 +60,7 @@ fn atan(x: f64) -> f64 {
     clippy::suboptimal_flops,
     reason = "C ABS retains negative zero and negates a NaN instead of clearing its sign bit"
 )]
-fn ABS(x: f64) -> f64 {
+fn c_abs(x: f64) -> f64 {
     if x >= 0.0 { x } else { -x }
 }
 
@@ -112,7 +88,7 @@ fn thermal_bandgap_difference(
     let delta = temperature - nominal;
     let inverse = delta / nominal.max(temperature) / nominal.min(temperature);
     let material = (beta / (temperature + beta)) * (delta / (nominal + beta));
-    e0.mul_add(inverse, alpha * material) / KboQ
+    e0.mul_add(inverse, alpha * material) / KBOQ
 }
 
 fn relative_temperature_change(temperature: f64, nominal: f64) -> f64 {
@@ -213,6 +189,10 @@ fn well_proximity_rational(distance: f64, width: f64, reference: f64) -> f64 {
 #[expect(
     clippy::suboptimal_flops,
     reason = "the nonphysical-input endpoint fallback preserves C IEEE arithmetic"
+)]
+#[expect(
+    clippy::float_cmp,
+    reason = "the convergent series stops when the next sum rounds to the same binary64 value"
 )]
 fn well_proximity_exp(distance: f64, width: f64, reference: f64, rate: f64, scale: f64) -> f64 {
     if !(distance > 0.
@@ -549,10 +529,10 @@ impl ModelWeights {
     #[inline]
     fn interpolate(self, coefficients: [f64; 4]) -> f64 {
         let [base, l, w, cross] = coefficients;
-        let [_, inverse_l, inverse_w, inverse_lw] = self.0;
+        let [_, inverse_l, inverse_w, inverse_cross] = self.0;
         let lt = l * inverse_l;
         let wt = w * inverse_w;
-        let lwt = cross * inverse_lw;
+        let lwt = cross * inverse_cross;
         let sum = base + lt + wt + lwt;
         // Most cards leave the length/width/cross terms unset. Returning the
         // ordered sum also retains signed-zero and nonfinite propagation.
@@ -640,17 +620,15 @@ fn bad_parameter(message: String) -> SpiceError {
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct ModelTemp {
     /// C local `Temp`.
-    pub(crate) Temp: f64,
+    pub(crate) operating_temperature: f64,
     /// C local `Tnom`.
-    pub(crate) Tnom: f64,
+    pub(crate) nominal_temperature: f64,
     /// C local `TRatio`.
-    pub(crate) TRatio: f64,
+    pub(crate) temperature_ratio: f64,
     /// C local `Vtm0`.
-    pub(crate) Vtm0: f64,
+    pub(crate) nominal_thermal_voltage: f64,
     /// C local `Eg0`.
-    pub(crate) Eg0: f64,
-    /// C local `Eg`.
-    pub(crate) Eg: f64,
+    pub(crate) nominal_bandgap: f64,
     /// C local `ni`.
     pub(crate) ni: f64,
     /// C local `epssub`.
@@ -660,415 +638,453 @@ pub(super) struct ModelTemp {
     /// C local `toxe`.
     pub(crate) toxe: f64,
     /// C local `delTemp`.
-    pub(crate) delTemp: f64,
+    pub(crate) temperature_delta: f64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BodyTopology {
+    One,
+    Three,
+    Five,
 }
 
 /// `BSIM4temp`'s model pass (everything before its instance loop) at
 /// `temperature` (`CKTtemp`, K): updates `m` as C does and returns the
 /// locals the instance loop reads. C runs it once per model per call.
-#[expect(
-    unused_assignments,
-    reason = "C state-machine locals retain the reference assignment sequence"
-)]
-#[expect(
-    unused_mut,
-    reason = "local mutability reflects the source C intermediate state declarations"
-)]
-#[expect(
-    unused_variables,
-    reason = "C-translated intermediate variables preserve the reference layout"
-)]
-#[expect(
-    clippy::too_many_lines,
-    reason = "keeps the reference numerical routine in the original statement and rounding order"
-)]
-#[expect(
-    clippy::if_same_then_else,
-    reason = "preserves the C branch evaluation and state-update sequence"
-)]
-#[expect(
-    clippy::assign_op_pattern,
-    reason = "retains the reference calculation grouping and floating-point operation order"
-)]
-#[expect(
-    clippy::suboptimal_flops,
-    reason = "reference clamp/diagnostic comparisons and remaining ordinary product sums retain the ordered C model stage; sensitive exponent and overlap laws are conditioned"
-)]
 pub(super) fn temperature_model(
     m: &mut Model,
     temperature: f64,
     warnings: &mut Vec<String>,
 ) -> ModelTemp {
-    let (mut tmp, mut tmp1, mut tmp2, mut tmp3, mut Eg, mut Eg0, mut ni, mut epssub) = (
-        0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64,
-    );
-    let (mut T0, mut T1, mut T2, mut T3, mut T4, mut T5, mut T6, mut T7, mut T8, mut T9) = (
-        0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64,
-    );
-    let (mut Lnew, mut Wnew) = (0.0_f64, 0.0_f64);
-    let (mut delTemp, mut Temp, mut TRatio, mut Inv_L, mut Inv_W, mut Inv_LW, mut Vtm0, mut Tnom) = (
-        0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64,
-    );
-    let (mut dumPs, mut dumPd, mut dumAs, mut dumAd, mut PowWeffWr) =
-        (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
-    let (mut DMCGeff, mut DMCIeff, mut DMDGeff) = (0.0_f64, 0.0_f64, 0.0_f64);
-    let (mut Nvtms, mut Nvtmd, mut SourceSatCurrent, mut DrainSatCurrent) =
-        (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
-    let (mut T10, mut T11) = (0.0_f64, 0.0_f64);
-    let (mut Inv_saref, mut Inv_sbref, mut Inv_sa, mut Inv_sb, mut rho, mut Ldrn, mut dvth0_lod) = (
-        0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64,
-    );
-    let (mut W_tmp, mut Inv_ODeff, mut OD_offset, mut dk2_lod, mut deta0_lod) =
-        (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
-    let (mut lnl, mut lnw, mut lnnf, mut rbpbx, mut rbpby, mut rbsbx, mut rbsby) = (
-        0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64,
-    );
-    let (mut rbdbx, mut rbdby, mut bodymode) = (0.0_f64, 0.0_f64, 0.0_f64);
-    let (mut kvsat, mut wlod, mut sceff, mut Wdrn) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
-    let (mut V0, mut lt1, mut ltw, mut Theta0, mut Delt_vth, mut Vth_NarrowW, mut Lpe_Vb, mut Vth) = (
-        0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64,
-    );
-    let (mut n, mut n0, mut Vgsteff, mut Vgs_eff, mut niter, mut toxpf, mut toxpi, mut Tcen) = (
-        0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64,
-    );
-    let (mut toxe, mut epsrox, mut vddeot) = (0.0_f64, 0.0_f64, 0.0_f64);
-    let (mut vtfbphi2eot, mut phieot, mut TempRatioeot, mut Vtm0eot, mut Vtmeot, mut vbieot) =
-        (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
-    let mut Size_Not_Found: i32 = 0;
-    let mut i: i32 = 0;
-    let mut Fatal_Flag: i32 = 0;
-    {
-        Temp = temperature;
-        if m.SbulkJctPotential < 0.1 {
-            m.SbulkJctPotential = 0.1;
-            warnings.push("Given pbs is less than 0.1. Pbs is set to 0.1.".to_string());
+    normalize_junction_potentials(m, warnings);
+    let (epssub, epsrox, toxe) = prepare_model_oxide(m, warnings);
+    let locals = prepare_thermal_material(m, temperature, epssub, epsrox, toxe);
+    scale_model_junction_capacitances(m, locals.temperature_delta, warnings);
+    scale_model_junction_potentials(m, locals.temperature_delta, warnings);
+    normalize_diode_limits(m, warnings);
+    locals
+}
+
+fn normalize_junction_potentials(m: &mut Model, warnings: &mut Vec<String>) {
+    if m.SbulkJctPotential < 0.1 {
+        m.SbulkJctPotential = 0.1;
+        warnings.push("Given pbs is less than 0.1. Pbs is set to 0.1.".to_string());
+    }
+    if m.SsidewallJctPotential < 0.1 {
+        m.SsidewallJctPotential = 0.1;
+        warnings.push("Given pbsws is less than 0.1. Pbsws is set to 0.1.".to_string());
+    }
+    if m.SGatesidewallJctPotential < 0.1 {
+        m.SGatesidewallJctPotential = 0.1;
+        warnings.push("Given pbswgs is less than 0.1. Pbswgs is set to 0.1.".to_string());
+    }
+    if m.DbulkJctPotential < 0.1 {
+        m.DbulkJctPotential = 0.1;
+        warnings.push("Given pbd is less than 0.1. Pbd is set to 0.1.".to_string());
+    }
+    if m.DsidewallJctPotential < 0.1 {
+        m.DsidewallJctPotential = 0.1;
+        warnings.push("Given pbswd is less than 0.1. Pbswd is set to 0.1.".to_string());
+    }
+    if m.DGatesidewallJctPotential < 0.1 {
+        m.DGatesidewallJctPotential = 0.1;
+        warnings.push("Given pbswgd is less than 0.1. Pbswgd is set to 0.1.".to_string());
+    }
+}
+
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "oxide consistency warning uses the reference separately rounded product and subtraction at the exact diagnostic threshold"
+)]
+fn prepare_model_oxide(m: &mut Model, warnings: &mut Vec<String>) -> (f64, f64, f64) {
+    let (epssub, epsrox, toxe);
+    if m.mtrlMod == 0 {
+        let mut chktol = fabs(m.toxe);
+        if fabs(m.toxp) > chktol {
+            chktol = fabs(m.toxp);
         }
-        if m.SsidewallJctPotential < 0.1 {
-            m.SsidewallJctPotential = 0.1;
-            warnings.push("Given pbsws is less than 0.1. Pbsws is set to 0.1.".to_string());
+        if fabs(m.dtox) > chktol {
+            chktol = fabs(m.dtox);
         }
-        if m.SGatesidewallJctPotential < 0.1 {
-            m.SGatesidewallJctPotential = 0.1;
-            warnings.push("Given pbswgs is less than 0.1. Pbswgs is set to 0.1.".to_string());
-        }
-        if m.DbulkJctPotential < 0.1 {
-            m.DbulkJctPotential = 0.1;
-            warnings.push("Given pbd is less than 0.1. Pbd is set to 0.1.".to_string());
-        }
-        if m.DsidewallJctPotential < 0.1 {
-            m.DsidewallJctPotential = 0.1;
-            warnings.push("Given pbswd is less than 0.1. Pbswd is set to 0.1.".to_string());
-        }
-        if m.DGatesidewallJctPotential < 0.1 {
-            m.DGatesidewallJctPotential = 0.1;
-            warnings.push("Given pbswgd is less than 0.1. Pbswgd is set to 0.1.".to_string());
-        }
-        if m.mtrlMod == 0 {
-            let mut chktol = fabs(m.toxe);
-            if fabs(m.toxp) > chktol {
-                chktol = fabs(m.toxp);
-            }
-            if fabs(m.dtox) > chktol {
-                chktol = fabs(m.dtox);
-            }
-            chktol = chktol * 1e-14;
-            if (m.toxeGiven)
-                && (m.toxpGiven)
-                && (m.dtoxGiven)
-                && (fabs(m.toxe - (m.toxp + m.dtox)) > chktol)
-            {
-                warnings.push(
-                    "Warning: toxe, toxp and dtox all given and toxe != toxp + dtox; dtox ignored."
-                        .to_string(),
-                );
-            } else if (m.toxeGiven) && (!m.toxpGiven) {
-                m.toxp = m.toxe - m.dtox;
-            } else if (!m.toxeGiven) && (m.toxpGiven) {
-                m.toxe = m.toxp + m.dtox;
-                if !m.toxmGiven {
-                    m.toxm = m.toxe;
-                }
-            }
-        } else if m.mtrlCompatMod != 0 {
-            T0 = m.epsrox / 3.9;
-            if (m.eotGiven)
-                && (m.toxpGiven)
-                && (m.dtoxGiven)
-                && (ABS(m.eot * T0 - (m.toxp + m.dtox)) > 1.0e-20)
-            {
-                warnings.push("Warning: eot, toxp and dtox all given and eot * EPSROX / 3.9 != toxp + dtox; dtox ignored.".to_string());
-            } else if (m.eotGiven) && (!m.toxpGiven) {
-                m.toxp = T0.mul_add(m.eot, -m.dtox);
-            } else if (!m.eotGiven) && (m.toxpGiven) {
-                m.eot = (m.toxp + m.dtox) / T0;
-                if !m.toxmGiven {
-                    m.toxm = m.eot;
-                }
-            }
-        }
-        if m.mtrlMod != 0 {
-            epsrox = 3.9;
-            toxe = m.eot;
-            epssub = EPS0 * m.epsrsub;
-        } else {
-            epsrox = m.epsrox;
-            toxe = m.toxe;
-            epssub = EPSSI;
-        }
-        if !m.cfGiven {
-            m.cf = 2.0 * epsrox * EPS0 / PI * (0.4e-6 / toxe).ln_1p();
-        }
-        m.coxe = epsrox * EPS0 / toxe;
-        if m.mtrlMod == 0 || m.mtrlCompatMod != 0 {
-            m.coxp = m.epsrox * EPS0 / m.toxp;
-        }
-        if !m.cgdoGiven {
-            if m.dlcGiven && (m.dlc > 0.0) {
-                m.cgdo = m.dlc.mul_add(m.coxe, -m.cgdl);
-            } else {
-                m.cgdo = 0.6 * m.xj * m.coxe;
-            }
-        }
-        if !m.cgsoGiven {
-            if m.dlcGiven && (m.dlc > 0.0) {
-                m.cgso = m.dlc.mul_add(m.coxe, -m.cgsl);
-            } else {
-                m.cgso = 0.6 * m.xj * m.coxe;
-            }
-        }
-        if !m.cgboGiven {
-            m.cgbo = 2.0 * m.dwc * m.coxe;
-        }
-        // C resets the model's size-dependent parameter cache here.
-        Tnom = m.tnom;
-        TRatio = Temp / Tnom;
-        m.vcrit = CONSTvt0 * log(CONSTvt0 / (CONSTroot2 * 1.0e-14));
-        m.factor1 = sqrt(epssub / (epsrox * EPS0) * toxe);
-        m.vtm0 = KboQ * Tnom;
-        Vtm0 = m.vtm0;
-        if m.mtrlMod == 0 {
-            Eg0 = 1.16 - 7.02e-4 * Tnom * Tnom / (Tnom + 1108.0);
-            ni = 1.45e10
-                * (Tnom / 300.15)
-                * sqrt(Tnom / 300.15)
-                * exp(21.556_598_1 - Eg0 / (2.0 * Vtm0));
-        } else {
-            Eg0 = m.bg0sub - m.tbgasub * Tnom * Tnom / (Tnom + m.tbgbsub);
-            T0 = m.bg0sub - m.tbgasub * 90090.0225 / (300.15 + m.tbgbsub);
-            ni = m.ni0sub * (Tnom / 300.15) * sqrt(Tnom / 300.15) * exp((T0 - Eg0) / (2.0 * Vtm0));
-        }
-        m.Eg0 = Eg0;
-        m.vtm = KboQ * Temp;
-        if m.mtrlMod == 0 {
-            Eg = 1.16 - 7.02e-4 * Temp * Temp / (Temp + 1108.0);
-        } else {
-            Eg = m.bg0sub - m.tbgasub * Temp * Temp / (Temp + m.tbgbsub);
-        }
-        if Temp == Tnom {
-            m.SjctTempSatCurDensity = m.SjctSatCurDensity;
-            m.SjctSidewallTempSatCurDensity = m.SjctSidewallSatCurDensity;
-            m.SjctGateSidewallTempSatCurDensity = m.SjctGateSidewallSatCurDensity;
-            m.DjctTempSatCurDensity = m.DjctSatCurDensity;
-            m.DjctSidewallTempSatCurDensity = m.DjctSidewallSatCurDensity;
-            m.DjctGateSidewallTempSatCurDensity = m.DjctGateSidewallSatCurDensity;
-        } else {
-            let (e0, alpha, beta) = if m.mtrlMod == 0 {
-                (1.16, 7.02e-4, 1108.)
-            } else {
-                (m.bg0sub, m.tbgasub, m.tbgbsub)
-            };
-            T0 = if Temp > 0.
-                && Tnom > 0.
-                && Temp.is_finite()
-                && Tnom.is_finite()
-                && e0.is_finite()
-                && alpha.is_finite()
-                && beta.is_finite()
-                && Temp + beta > 0.
-                && Tnom + beta > 0.
-            {
-                thermal_bandgap_difference(Tnom, Temp, e0, alpha, beta)
-            } else {
-                Eg0 / Vtm0 - Eg / m.vtm
-            };
-            T1 = log_temperature_ratio(Temp, Tnom);
-            let scale = ExpScale::new(m.SjctTempExponent.mul_add(T1, T0) / m.SjctEmissionCoeff);
-            m.SjctTempSatCurDensity = scale.apply(m.SjctSatCurDensity);
-            m.SjctSidewallTempSatCurDensity = scale.apply(m.SjctSidewallSatCurDensity);
-            m.SjctGateSidewallTempSatCurDensity = scale.apply(m.SjctGateSidewallSatCurDensity);
-            let scale = ExpScale::new(m.DjctTempExponent.mul_add(T1, T0) / m.DjctEmissionCoeff);
-            m.DjctTempSatCurDensity = scale.apply(m.DjctSatCurDensity);
-            m.DjctSidewallTempSatCurDensity = scale.apply(m.DjctSidewallSatCurDensity);
-            m.DjctGateSidewallTempSatCurDensity = scale.apply(m.DjctGateSidewallSatCurDensity);
-        }
-        if m.SjctTempSatCurDensity < 0.0 {
-            m.SjctTempSatCurDensity = 0.0;
-        }
-        if m.SjctSidewallTempSatCurDensity < 0.0 {
-            m.SjctSidewallTempSatCurDensity = 0.0;
-        }
-        if m.SjctGateSidewallTempSatCurDensity < 0.0 {
-            m.SjctGateSidewallTempSatCurDensity = 0.0;
-        }
-        if m.DjctTempSatCurDensity < 0.0 {
-            m.DjctTempSatCurDensity = 0.0;
-        }
-        if m.DjctSidewallTempSatCurDensity < 0.0 {
-            m.DjctSidewallTempSatCurDensity = 0.0;
-        }
-        if m.DjctGateSidewallTempSatCurDensity < 0.0 {
-            m.DjctGateSidewallTempSatCurDensity = 0.0;
-        }
-        delTemp = temperature - m.tnom;
-        T0 = m.tcj * delTemp;
-        if T0 >= -1.0 {
-            m.SunitAreaTempJctCap = m.SunitAreaJctCap * (1.0 + T0);
-            m.DunitAreaTempJctCap = m.DunitAreaJctCap * (1.0 + T0);
-        } else {
-            if m.SunitAreaJctCap > 0.0 {
-                m.SunitAreaTempJctCap = 0.0;
-                warnings.push(
-                    "Temperature effect has caused cjs to be negative. Cjs is clamped to zero."
-                        .to_string(),
-                );
-            }
-            if m.DunitAreaJctCap > 0.0 {
-                m.DunitAreaTempJctCap = 0.0;
-                warnings.push(
-                    "Temperature effect has caused cjd to be negative. Cjd is clamped to zero."
-                        .to_string(),
-                );
-            }
-        }
-        T0 = m.tcjsw * delTemp;
-        if m.SunitLengthSidewallJctCap < 0.0 {
-            m.SunitLengthSidewallJctCap = 0.0;
-            warnings.push("CJSWS is negative. Cjsws is clamped to zero.".to_string());
-        }
-        if m.DunitLengthSidewallJctCap < 0.0 {
-            m.DunitLengthSidewallJctCap = 0.0;
-            warnings.push("CJSWD is negative. Cjswd is clamped to zero.".to_string());
-        }
-        if T0 >= -1.0 {
-            m.SunitLengthSidewallTempJctCap = m.SunitLengthSidewallJctCap * (1.0 + T0);
-            m.DunitLengthSidewallTempJctCap = m.DunitLengthSidewallJctCap * (1.0 + T0);
-        } else {
-            if m.SunitLengthSidewallJctCap > 0.0 {
-                m.SunitLengthSidewallTempJctCap = 0.0;
-                warnings.push(
-                    "Temperature effect has caused cjsws to be negative. Cjsws is clamped to zero."
-                        .to_string(),
-                );
-            }
-            if m.DunitLengthSidewallJctCap > 0.0 {
-                m.DunitLengthSidewallTempJctCap = 0.0;
-                warnings.push(
-                    "Temperature effect has caused cjswd to be negative. Cjswd is clamped to zero."
-                        .to_string(),
-                );
-            }
-        }
-        T0 = m.tcjswg * delTemp;
-        if T0 >= -1.0 {
-            m.SunitLengthGateSidewallTempJctCap = m.SunitLengthGateSidewallJctCap * (1.0 + T0);
-            m.DunitLengthGateSidewallTempJctCap = m.DunitLengthGateSidewallJctCap * (1.0 + T0);
-        } else {
-            if m.SunitLengthGateSidewallJctCap > 0.0 {
-                m.SunitLengthGateSidewallTempJctCap = 0.0;
-                warnings.push("Temperature effect has caused cjswgs to be negative. Cjswgs is clamped to zero.".to_string());
-            }
-            if m.DunitLengthGateSidewallJctCap > 0.0 {
-                m.DunitLengthGateSidewallTempJctCap = 0.0;
-                warnings.push("Temperature effect has caused cjswgd to be negative. Cjswgd is clamped to zero.".to_string());
-            }
-        }
-        m.PhiBS = m.SbulkJctPotential - m.tpb * delTemp;
-        if m.PhiBS < 0.01 {
-            m.PhiBS = 0.01;
+        chktol *= 1e-14;
+        if (m.toxeGiven)
+            && (m.toxpGiven)
+            && (m.dtoxGiven)
+            && (fabs(m.toxe - (m.toxp + m.dtox)) > chktol)
+        {
             warnings.push(
-                "Temperature effect has caused pbs to be less than 0.01. Pbs is clamped to 0.01."
+                "Warning: toxe, toxp and dtox all given and toxe != toxp + dtox; dtox ignored."
                     .to_string(),
             );
+        } else if (m.toxeGiven) && (!m.toxpGiven) {
+            m.toxp = m.toxe - m.dtox;
+        } else if (!m.toxeGiven) && (m.toxpGiven) {
+            m.toxe = m.toxp + m.dtox;
+            if !m.toxmGiven {
+                m.toxm = m.toxe;
+            }
         }
-        m.PhiBD = m.DbulkJctPotential - m.tpb * delTemp;
-        if m.PhiBD < 0.01 {
-            m.PhiBD = 0.01;
-            warnings.push(
-                "Temperature effect has caused pbd to be less than 0.01. Pbd is clamped to 0.01."
-                    .to_string(),
-            );
-        }
-        m.PhiBSWS = m.SsidewallJctPotential - m.tpbsw * delTemp;
-        if m.PhiBSWS < 0.01 {
-            m.PhiBSWS = 0.01;
-            warnings.push("Temperature effect has caused pbsws to be less than 0.01. Pbsws is clamped to 0.01.".to_string());
-        }
-        m.PhiBSWD = m.DsidewallJctPotential - m.tpbsw * delTemp;
-        if m.PhiBSWD < 0.01 {
-            m.PhiBSWD = 0.01;
-            warnings.push("Temperature effect has caused pbswd to be less than 0.01. Pbswd is clamped to 0.01.".to_string());
-        }
-        m.PhiBSWGS = m.SGatesidewallJctPotential - m.tpbswg * delTemp;
-        if m.PhiBSWGS < 0.01 {
-            m.PhiBSWGS = 0.01;
-            warnings.push("Temperature effect has caused pbswgs to be less than 0.01. Pbswgs is clamped to 0.01.".to_string());
-        }
-        m.PhiBSWGD = m.DGatesidewallJctPotential - m.tpbswg * delTemp;
-        if m.PhiBSWGD < 0.01 {
-            m.PhiBSWGD = 0.01;
-            warnings.push("Temperature effect has caused pbswgd to be less than 0.01. Pbswgd is clamped to 0.01.".to_string());
-        }
-        if m.ijthdfwd <= 0.0 {
-            m.ijthdfwd = 0.0;
-            warnings.push(format!("Ijthdfwd reset to {}.", c_g(m.ijthdfwd)));
-        }
-        if m.ijthsfwd <= 0.0 {
-            m.ijthsfwd = 0.0;
-            warnings.push(format!("Ijthsfwd reset to {}.", c_g(m.ijthsfwd)));
-        }
-        if m.ijthdrev <= 0.0 {
-            m.ijthdrev = 0.0;
-            warnings.push(format!("Ijthdrev reset to {}.", c_g(m.ijthdrev)));
-        }
-        if m.ijthsrev <= 0.0 {
-            m.ijthsrev = 0.0;
-            warnings.push(format!("Ijthsrev reset to {}.", c_g(m.ijthsrev)));
-        }
-        if (m.xjbvd <= 0.0) && (m.dioMod == 2) {
-            m.xjbvd = 0.0;
-            warnings.push(format!("Xjbvd reset to {}.", c_g(m.xjbvd)));
-        } else if (m.xjbvd < 0.0) && (m.dioMod == 0) {
-            m.xjbvd = 0.0;
-            warnings.push(format!("Xjbvd reset to {}.", c_g(m.xjbvd)));
-        }
-        if m.bvd <= 0.0 {
-            m.bvd = 0.0;
-            warnings.push(format!("BVD reset to {}.", c_g(m.bvd)));
-        }
-        if (m.xjbvs <= 0.0) && (m.dioMod == 2) {
-            m.xjbvs = 0.0;
-            warnings.push(format!("Xjbvs reset to {}.", c_g(m.xjbvs)));
-        } else if (m.xjbvs < 0.0) && (m.dioMod == 0) {
-            m.xjbvs = 0.0;
-            warnings.push(format!("Xjbvs reset to {}.", c_g(m.xjbvs)));
-        }
-        if m.bvs <= 0.0 {
-            m.bvs = 0.0;
-            warnings.push(format!("BVS reset to {}.", c_g(m.bvs)));
+    } else if m.mtrlCompatMod != 0 {
+        let eot_scale = m.epsrox / 3.9;
+        if (m.eotGiven)
+            && (m.toxpGiven)
+            && (m.dtoxGiven)
+            && (c_abs(m.eot * eot_scale - (m.toxp + m.dtox)) > 1.0e-20)
+        {
+            warnings.push("Warning: eot, toxp and dtox all given and eot * EPSROX / 3.9 != toxp + dtox; dtox ignored.".to_string());
+        } else if (m.eotGiven) && (!m.toxpGiven) {
+            m.toxp = eot_scale.mul_add(m.eot, -m.dtox);
+        } else if (!m.eotGiven) && (m.toxpGiven) {
+            m.eot = (m.toxp + m.dtox) / eot_scale;
+            if !m.toxmGiven {
+                m.toxm = m.eot;
+            }
         }
     }
+    if m.mtrlMod != 0 {
+        epsrox = 3.9;
+        toxe = m.eot;
+        epssub = EPS0 * m.epsrsub;
+    } else {
+        epsrox = m.epsrox;
+        toxe = m.toxe;
+        epssub = EPSSI;
+    }
+    if !m.cfGiven {
+        m.cf = 2.0 * epsrox * EPS0 / PI * (0.4e-6 / toxe).ln_1p();
+    }
+    m.coxe = epsrox * EPS0 / toxe;
+    if m.mtrlMod == 0 || m.mtrlCompatMod != 0 {
+        m.coxp = m.epsrox * EPS0 / m.toxp;
+    }
+    if !m.cgdoGiven {
+        if m.dlcGiven && (m.dlc > 0.0) {
+            m.cgdo = m.dlc.mul_add(m.coxe, -m.cgdl);
+        } else {
+            m.cgdo = 0.6 * m.xj * m.coxe;
+        }
+    }
+    if !m.cgsoGiven {
+        if m.dlcGiven && (m.dlc > 0.0) {
+            m.cgso = m.dlc.mul_add(m.coxe, -m.cgsl);
+        } else {
+            m.cgso = 0.6 * m.xj * m.coxe;
+        }
+    }
+    if !m.cgboGiven {
+        m.cgbo = 2.0 * m.dwc * m.coxe;
+    }
+    (epssub, epsrox, toxe)
+}
+
+fn prepare_thermal_material(
+    m: &mut Model,
+    operating_temperature: f64,
+    epssub: f64,
+    epsrox: f64,
+    toxe: f64,
+) -> ModelTemp {
+    let (nominal_bandgap, operating_bandgap, ni);
+    // C resets the model's size-dependent parameter cache here.
+    let nominal_temperature = m.tnom;
+    let temperature_ratio = operating_temperature / nominal_temperature;
+    m.vcrit = CONST_VT0 * log(CONST_VT0 / (CONST_ROOT2 * 1.0e-14));
+    m.factor1 = sqrt(epssub / (epsrox * EPS0) * toxe);
+    m.vtm0 = KBOQ * nominal_temperature;
+    let nominal_thermal_voltage = m.vtm0;
+    if m.mtrlMod == 0 {
+        nominal_bandgap = 1.16
+            - 7.02e-4 * nominal_temperature * nominal_temperature / (nominal_temperature + 1108.0);
+        ni = 1.45e10
+            * (nominal_temperature / 300.15)
+            * sqrt(nominal_temperature / 300.15)
+            * exp(21.556_598_1 - nominal_bandgap / (2.0 * nominal_thermal_voltage));
+    } else {
+        nominal_bandgap = m.bg0sub
+            - m.tbgasub * nominal_temperature * nominal_temperature
+                / (nominal_temperature + m.tbgbsub);
+        let reference_bandgap = m.bg0sub - m.tbgasub * 90090.0225 / (300.15 + m.tbgbsub);
+        ni = m.ni0sub
+            * (nominal_temperature / 300.15)
+            * sqrt(nominal_temperature / 300.15)
+            * exp((reference_bandgap - nominal_bandgap) / (2.0 * nominal_thermal_voltage));
+    }
+    m.Eg0 = nominal_bandgap;
+    m.vtm = KBOQ * operating_temperature;
+    if m.mtrlMod == 0 {
+        operating_bandgap = 1.16
+            - 7.02e-4 * operating_temperature * operating_temperature
+                / (operating_temperature + 1108.0);
+    } else {
+        operating_bandgap = m.bg0sub
+            - m.tbgasub * operating_temperature * operating_temperature
+                / (operating_temperature + m.tbgbsub);
+    }
+    scale_saturation_densities(
+        m,
+        operating_temperature,
+        nominal_temperature,
+        nominal_bandgap,
+        operating_bandgap,
+        nominal_thermal_voltage,
+    );
     ModelTemp {
-        Temp,
-        Tnom,
-        TRatio,
-        Vtm0,
-        Eg0,
-        Eg,
+        operating_temperature,
+        nominal_temperature,
+        temperature_ratio,
+        nominal_thermal_voltage,
+        nominal_bandgap,
         ni,
         epssub,
         epsrox,
         toxe,
-        delTemp,
+        temperature_delta: operating_temperature - m.tnom,
+    }
+}
+
+#[expect(
+    clippy::float_cmp,
+    reason = "exact nominal-temperature equality retains the unscaled saturation densities"
+)]
+fn scale_saturation_densities(
+    m: &mut Model,
+    operating_temperature: f64,
+    nominal_temperature: f64,
+    nominal_bandgap: f64,
+    operating_bandgap: f64,
+    nominal_thermal_voltage: f64,
+) {
+    if operating_temperature == nominal_temperature {
+        m.SjctTempSatCurDensity = m.SjctSatCurDensity;
+        m.SjctSidewallTempSatCurDensity = m.SjctSidewallSatCurDensity;
+        m.SjctGateSidewallTempSatCurDensity = m.SjctGateSidewallSatCurDensity;
+        m.DjctTempSatCurDensity = m.DjctSatCurDensity;
+        m.DjctSidewallTempSatCurDensity = m.DjctSidewallSatCurDensity;
+        m.DjctGateSidewallTempSatCurDensity = m.DjctGateSidewallSatCurDensity;
+    } else {
+        let (e0, alpha, beta) = if m.mtrlMod == 0 {
+            (1.16, 7.02e-4, 1108.)
+        } else {
+            (m.bg0sub, m.tbgasub, m.tbgbsub)
+        };
+        let bandgap_exponent = if operating_temperature > 0.
+            && nominal_temperature > 0.
+            && operating_temperature.is_finite()
+            && nominal_temperature.is_finite()
+            && e0.is_finite()
+            && alpha.is_finite()
+            && beta.is_finite()
+            && operating_temperature + beta > 0.
+            && nominal_temperature + beta > 0.
+        {
+            thermal_bandgap_difference(nominal_temperature, operating_temperature, e0, alpha, beta)
+        } else {
+            nominal_bandgap / nominal_thermal_voltage - operating_bandgap / m.vtm
+        };
+        let logarithmic_ratio = log_temperature_ratio(operating_temperature, nominal_temperature);
+        let scale = ExpScale::new(
+            m.SjctTempExponent
+                .mul_add(logarithmic_ratio, bandgap_exponent)
+                / m.SjctEmissionCoeff,
+        );
+        m.SjctTempSatCurDensity = scale.apply(m.SjctSatCurDensity);
+        m.SjctSidewallTempSatCurDensity = scale.apply(m.SjctSidewallSatCurDensity);
+        m.SjctGateSidewallTempSatCurDensity = scale.apply(m.SjctGateSidewallSatCurDensity);
+        let scale = ExpScale::new(
+            m.DjctTempExponent
+                .mul_add(logarithmic_ratio, bandgap_exponent)
+                / m.DjctEmissionCoeff,
+        );
+        m.DjctTempSatCurDensity = scale.apply(m.DjctSatCurDensity);
+        m.DjctSidewallTempSatCurDensity = scale.apply(m.DjctSidewallSatCurDensity);
+        m.DjctGateSidewallTempSatCurDensity = scale.apply(m.DjctGateSidewallSatCurDensity);
+    }
+    if m.SjctTempSatCurDensity < 0.0 {
+        m.SjctTempSatCurDensity = 0.0;
+    }
+    if m.SjctSidewallTempSatCurDensity < 0.0 {
+        m.SjctSidewallTempSatCurDensity = 0.0;
+    }
+    if m.SjctGateSidewallTempSatCurDensity < 0.0 {
+        m.SjctGateSidewallTempSatCurDensity = 0.0;
+    }
+    if m.DjctTempSatCurDensity < 0.0 {
+        m.DjctTempSatCurDensity = 0.0;
+    }
+    if m.DjctSidewallTempSatCurDensity < 0.0 {
+        m.DjctSidewallTempSatCurDensity = 0.0;
+    }
+    if m.DjctGateSidewallTempSatCurDensity < 0.0 {
+        m.DjctGateSidewallTempSatCurDensity = 0.0;
+    }
+}
+
+fn scale_model_junction_capacitances(
+    m: &mut Model,
+    temperature_delta: f64,
+    warnings: &mut Vec<String>,
+) {
+    let mut t0;
+    t0 = m.tcj * temperature_delta;
+    if t0 >= -1.0 {
+        m.SunitAreaTempJctCap = m.SunitAreaJctCap * (1.0 + t0);
+        m.DunitAreaTempJctCap = m.DunitAreaJctCap * (1.0 + t0);
+    } else {
+        if m.SunitAreaJctCap > 0.0 {
+            m.SunitAreaTempJctCap = 0.0;
+            warnings.push(
+                "Temperature effect has caused cjs to be negative. Cjs is clamped to zero."
+                    .to_string(),
+            );
+        }
+        if m.DunitAreaJctCap > 0.0 {
+            m.DunitAreaTempJctCap = 0.0;
+            warnings.push(
+                "Temperature effect has caused cjd to be negative. Cjd is clamped to zero."
+                    .to_string(),
+            );
+        }
+    }
+    t0 = m.tcjsw * temperature_delta;
+    if m.SunitLengthSidewallJctCap < 0.0 {
+        m.SunitLengthSidewallJctCap = 0.0;
+        warnings.push("CJSWS is negative. Cjsws is clamped to zero.".to_string());
+    }
+    if m.DunitLengthSidewallJctCap < 0.0 {
+        m.DunitLengthSidewallJctCap = 0.0;
+        warnings.push("CJSWD is negative. Cjswd is clamped to zero.".to_string());
+    }
+    if t0 >= -1.0 {
+        m.SunitLengthSidewallTempJctCap = m.SunitLengthSidewallJctCap * (1.0 + t0);
+        m.DunitLengthSidewallTempJctCap = m.DunitLengthSidewallJctCap * (1.0 + t0);
+    } else {
+        if m.SunitLengthSidewallJctCap > 0.0 {
+            m.SunitLengthSidewallTempJctCap = 0.0;
+            warnings.push(
+                "Temperature effect has caused cjsws to be negative. Cjsws is clamped to zero."
+                    .to_string(),
+            );
+        }
+        if m.DunitLengthSidewallJctCap > 0.0 {
+            m.DunitLengthSidewallTempJctCap = 0.0;
+            warnings.push(
+                "Temperature effect has caused cjswd to be negative. Cjswd is clamped to zero."
+                    .to_string(),
+            );
+        }
+    }
+    t0 = m.tcjswg * temperature_delta;
+    if t0 >= -1.0 {
+        m.SunitLengthGateSidewallTempJctCap = m.SunitLengthGateSidewallJctCap * (1.0 + t0);
+        m.DunitLengthGateSidewallTempJctCap = m.DunitLengthGateSidewallJctCap * (1.0 + t0);
+    } else {
+        if m.SunitLengthGateSidewallJctCap > 0.0 {
+            m.SunitLengthGateSidewallTempJctCap = 0.0;
+            warnings.push(
+                "Temperature effect has caused cjswgs to be negative. Cjswgs is clamped to zero."
+                    .to_string(),
+            );
+        }
+        if m.DunitLengthGateSidewallJctCap > 0.0 {
+            m.DunitLengthGateSidewallTempJctCap = 0.0;
+            warnings.push(
+                "Temperature effect has caused cjswgd to be negative. Cjswgd is clamped to zero."
+                    .to_string(),
+            );
+        }
+    }
+}
+
+fn scale_model_junction_potentials(
+    m: &mut Model,
+    temperature_delta: f64,
+    warnings: &mut Vec<String>,
+) {
+    let bulk_shift = m.tpb * temperature_delta;
+    m.PhiBS = m.SbulkJctPotential - bulk_shift;
+    if m.PhiBS < 0.01 {
+        m.PhiBS = 0.01;
+        warnings.push(
+            "Temperature effect has caused pbs to be less than 0.01. Pbs is clamped to 0.01."
+                .to_string(),
+        );
+    }
+    m.PhiBD = m.DbulkJctPotential - bulk_shift;
+    if m.PhiBD < 0.01 {
+        m.PhiBD = 0.01;
+        warnings.push(
+            "Temperature effect has caused pbd to be less than 0.01. Pbd is clamped to 0.01."
+                .to_string(),
+        );
+    }
+    let sidewall_shift = m.tpbsw * temperature_delta;
+    m.PhiBSWS = m.SsidewallJctPotential - sidewall_shift;
+    if m.PhiBSWS < 0.01 {
+        m.PhiBSWS = 0.01;
+        warnings.push(
+            "Temperature effect has caused pbsws to be less than 0.01. Pbsws is clamped to 0.01."
+                .to_string(),
+        );
+    }
+    m.PhiBSWD = m.DsidewallJctPotential - sidewall_shift;
+    if m.PhiBSWD < 0.01 {
+        m.PhiBSWD = 0.01;
+        warnings.push(
+            "Temperature effect has caused pbswd to be less than 0.01. Pbswd is clamped to 0.01."
+                .to_string(),
+        );
+    }
+    let gate_edge_shift = m.tpbswg * temperature_delta;
+    m.PhiBSWGS = m.SGatesidewallJctPotential - gate_edge_shift;
+    if m.PhiBSWGS < 0.01 {
+        m.PhiBSWGS = 0.01;
+        warnings.push(
+            "Temperature effect has caused pbswgs to be less than 0.01. Pbswgs is clamped to 0.01."
+                .to_string(),
+        );
+    }
+    m.PhiBSWGD = m.DGatesidewallJctPotential - gate_edge_shift;
+    if m.PhiBSWGD < 0.01 {
+        m.PhiBSWGD = 0.01;
+        warnings.push(
+            "Temperature effect has caused pbswgd to be less than 0.01. Pbswgd is clamped to 0.01."
+                .to_string(),
+        );
+    }
+}
+
+fn normalize_diode_limits(m: &mut Model, warnings: &mut Vec<String>) {
+    if m.ijthdfwd <= 0.0 {
+        m.ijthdfwd = 0.0;
+        warnings.push(format!("Ijthdfwd reset to {}.", c_g(m.ijthdfwd)));
+    }
+    if m.ijthsfwd <= 0.0 {
+        m.ijthsfwd = 0.0;
+        warnings.push(format!("Ijthsfwd reset to {}.", c_g(m.ijthsfwd)));
+    }
+    if m.ijthdrev <= 0.0 {
+        m.ijthdrev = 0.0;
+        warnings.push(format!("Ijthdrev reset to {}.", c_g(m.ijthdrev)));
+    }
+    if m.ijthsrev <= 0.0 {
+        m.ijthsrev = 0.0;
+        warnings.push(format!("Ijthsrev reset to {}.", c_g(m.ijthsrev)));
+    }
+    if ((m.xjbvd <= 0.0) && (m.dioMod == 2)) || ((m.xjbvd < 0.0) && (m.dioMod == 0)) {
+        m.xjbvd = 0.0;
+        warnings.push(format!("Xjbvd reset to {}.", c_g(m.xjbvd)));
+    }
+    if m.bvd <= 0.0 {
+        m.bvd = 0.0;
+        warnings.push(format!("BVD reset to {}.", c_g(m.bvd)));
+    }
+    if ((m.xjbvs <= 0.0) && (m.dioMod == 2)) || ((m.xjbvs < 0.0) && (m.dioMod == 0)) {
+        m.xjbvs = 0.0;
+        warnings.push(format!("Xjbvs reset to {}.", c_g(m.xjbvs)));
+    }
+    if m.bvs <= 0.0 {
+        m.bvs = 0.0;
+        warnings.push(format!("BVS reset to {}.", c_g(m.bvs)));
     }
 }
 
@@ -1097,37 +1113,9 @@ pub(super) fn temperature_model(
 /// C's fatal `BSIM4checkModel` result and nonpositive effective sizes
 /// (`E_BADPARM`), with C's messages.
 #[expect(
-    unused_assignments,
-    reason = "upstream C temperature routine assigns intermediates in original order"
-)]
-#[expect(
-    unused_parens,
-    reason = "preserves C parenthesization in temperature equations"
-)]
-#[expect(
-    unused_mut,
-    reason = "mutable locals retain the reference C state flow"
-)]
-#[expect(
-    unused_variables,
-    reason = "reference C temperature locals are kept for statement-level comparison"
-)]
-#[expect(
     clippy::too_many_lines,
     reason = "temperature model follows the upstream C routine statement by statement"
 )]
-#[expect(
-    clippy::assign_op_pattern,
-    reason = "C temperature arithmetic preserves its original evaluation order"
-)]
-#[expect(
-    clippy::manual_clamp,
-    reason = "explicit clamp branches preserve the C handling of nonfinite values"
-)]
-#[expect(
-    clippy::collapsible_else_if,
-    reason = "keeps ngspice C temperature branch topology unchanged"
-)] // A statement-by-statement port of C.
 #[expect(
     clippy::suboptimal_flops,
     reason = "reference branch thresholds and ordinary prepared-instance products retain their order; sensitive bin, well-proximity, diode and thermal laws are conditioned; see BSIM_TEMPERATURE.md"
@@ -1142,365 +1130,180 @@ pub(super) fn temperature_instance(
     warnings: &mut Vec<String>,
 ) -> SpiceResult<SizeParam> {
     let mut p = SizeParam::default();
-    let (mut tmp, mut tmp1, mut tmp2, mut tmp3, mut Eg, mut Eg0, mut ni, mut epssub) = (
-        0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64,
+    let (mut tmp, mut tmp1, mut tmp2, mut tmp3): (f64, f64, f64, f64);
+    let (mut t0, mut t1, mut t2, mut t3, mut t4, mut t5, mut t9, mut t10): (
+        f64,
+        f64,
+        f64,
+        f64,
+        f64,
+        f64,
+        f64,
+        f64,
     );
-    let (mut T0, mut T1, mut T2, mut T3, mut T4, mut T5, mut T6, mut T7, mut T8, mut T9) = (
-        0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64,
-    );
-    let (mut Lnew, mut Wnew) = (0.0_f64, 0.0_f64);
-    let (mut delTemp, mut Temp, mut TRatio, mut Inv_L, mut Inv_W, mut Inv_LW, mut Vtm0, mut Tnom) = (
-        0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64,
-    );
-    let (mut dumPs, mut dumPd, mut dumAs, mut dumAd, mut PowWeffWr) =
-        (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
-    let (mut DMCGeff, mut DMCIeff, mut DMDGeff) = (0.0_f64, 0.0_f64, 0.0_f64);
-    let (mut T10, mut T11) = (0.0_f64, 0.0_f64);
-    let (mut Inv_saref, mut Inv_sbref, mut Inv_sa, mut Inv_sb, mut rho, mut Ldrn, mut dvth0_lod) = (
-        0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64,
-    );
-    let (mut W_tmp, mut Inv_ODeff, mut OD_offset, mut dk2_lod, mut deta0_lod) =
-        (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
-    let (mut lnl, mut lnw, mut lnnf, mut rbpbx, mut rbpby, mut rbsbx, mut rbsby) = (
-        0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64,
-    );
-    let (mut rbdbx, mut rbdby, mut bodymode) = (0.0_f64, 0.0_f64, 0.0_f64);
-    let (mut kvsat, mut wlod, mut sceff, mut Wdrn) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
-    let (mut V0, mut lt1, mut ltw, mut Theta0, mut Delt_vth, mut Vth_NarrowW, mut Lpe_Vb, mut Vth) = (
-        0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64,
-    );
-    let (mut n, mut n0, mut Vgsteff, mut Vgs_eff, mut niter, mut toxpf, mut toxpi, mut Tcen) = (
-        0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64,
-    );
-    let (mut toxe, mut epsrox, mut vddeot) = (0.0_f64, 0.0_f64, 0.0_f64);
-    let (mut vtfbphi2eot, mut phieot, mut TempRatioeot, mut Vtm0eot, mut Vtmeot, mut vbieot) =
-        (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
-    let mut Size_Not_Found: i32 = 0;
-    let mut i: i32 = 0;
-    let mut Fatal_Flag: i32 = 0;
+    let (inverse_length, inverse_width, inverse_cross);
     let ModelTemp {
-        Temp,
-        Tnom,
-        TRatio,
-        Vtm0,
-        Eg0,
-        Eg,
+        operating_temperature,
+        nominal_temperature,
+        temperature_ratio,
+        nominal_thermal_voltage,
+        nominal_bandgap,
         ni,
         epssub,
         epsrox,
         toxe,
-        delTemp,
+        temperature_delta,
     } = *locals;
     // The instance loop, for this instance. C searches the model's
     // `pSizeDependParamKnot` list for an earlier instance with equal
     // (l, w, nf) and shares its parameters; recomputing them per instance
     // gives the same values, so the search always "fails" here.
     {
-        Size_Not_Found = 1;
-        Ldrn = h.l;
-        Wdrn = h.w / h.nf;
-        if Size_Not_Found != 0 {
+        let drawn_length = h.l;
+        let drawn_width_per_finger = h.w / h.nf;
+        let adjusted_length = h.l + m.xl;
+        {
+            // Each occurrence computes its own size-dependent parameters.
+            let adjusted_width = h.w / h.nf + m.xw;
             p.Length = h.l;
             p.Width = h.w;
             p.NFinger = h.nf;
-            Lnew = h.l + m.xl;
-            Wnew = h.w / h.nf + m.xw;
-            T0 = pow(Lnew, m.Lln);
-            T1 = pow(Wnew, m.Lwn);
-            tmp1 = m.Ll / T0 + m.Lw / T1 + m.Lwl / (T0 * T1);
+            t0 = pow(adjusted_length, m.Lln);
+            t1 = pow(adjusted_width, m.Lwn);
+            tmp1 = m.Ll / t0 + m.Lw / t1 + m.Lwl / (t0 * t1);
             p.dl = m.Lint + tmp1;
-            tmp2 = m.Llc / T0 + m.Lwc / T1 + m.Lwlc / (T0 * T1);
+            tmp2 = m.Llc / t0 + m.Lwc / t1 + m.Lwlc / (t0 * t1);
             p.dlc = m.dlc + tmp2;
-            T2 = pow(Lnew, m.Wln);
-            T3 = pow(Wnew, m.Wwn);
-            tmp1 = m.Wl / T2 + m.Ww / T3 + m.Wwl / (T2 * T3);
+            t2 = pow(adjusted_length, m.Wln);
+            t3 = pow(adjusted_width, m.Wwn);
+            tmp1 = m.Wl / t2 + m.Ww / t3 + m.Wwl / (t2 * t3);
             p.dw = m.Wint + tmp1;
-            tmp2 = m.Wlc / T2 + m.Wwc / T3 + m.Wwlc / (T2 * T3);
+            tmp2 = m.Wlc / t2 + m.Wwc / t3 + m.Wwlc / (t2 * t3);
             p.dwc = m.dwc + tmp2;
             p.dwj = m.dwj + tmp2;
-            p.leff = Lnew - 2.0 * p.dl;
+            p.leff = adjusted_length - 2.0 * p.dl;
             if p.leff <= 0.0 {
                 return Err(bad_parameter(format!(
                     "BSIM4: mosfet {model_name}, model {instance_name}: Effective channel length <= 0"
                 )));
             }
-            p.weff = Wnew - 2.0 * p.dw;
+            p.weff = adjusted_width - 2.0 * p.dw;
             if p.weff <= 0.0 {
                 return Err(bad_parameter(format!(
                     "BSIM4: mosfet {model_name}, model {instance_name}: Effective channel width <= 0"
                 )));
             }
-            p.leffCV = Lnew - 2.0 * p.dlc;
+            p.leffCV = adjusted_length - 2.0 * p.dlc;
             if p.leffCV <= 0.0 {
                 return Err(bad_parameter(format!(
                     "BSIM4: mosfet {model_name}, model {instance_name}: Effective channel length for C-V <= 0"
                 )));
             }
-            p.weffCV = Wnew - 2.0 * p.dwc;
+            p.weffCV = adjusted_width - 2.0 * p.dwc;
             if p.weffCV <= 0.0 {
                 return Err(bad_parameter(format!(
                     "BSIM4: mosfet {model_name}, model {instance_name}: Effective channel width for C-V <= 0"
                 )));
             }
-            p.weffCJ = Wnew - 2.0 * p.dwj;
+            p.weffCJ = adjusted_width - 2.0 * p.dwj;
             if p.weffCJ <= 0.0 {
                 return Err(bad_parameter(format!(
                     "BSIM4: mosfet {model_name}, model {instance_name}: Effective channel width for S/D junctions <= 0"
                 )));
             }
             if m.binUnit == 1 {
-                Inv_L = 1.0e-6 / p.leff;
-                Inv_W = 1.0e-6 / p.weff;
-                Inv_LW = cross_bin_weight(1.0e-12, p.leff, p.weff);
+                inverse_length = 1.0e-6 / p.leff;
+                inverse_width = 1.0e-6 / p.weff;
+                inverse_cross = cross_bin_weight(1.0e-12, p.leff, p.weff);
             } else {
-                Inv_L = 1.0 / p.leff;
-                Inv_W = 1.0 / p.weff;
-                Inv_LW = cross_bin_weight(1.0, p.leff, p.weff);
+                inverse_length = 1.0 / p.leff;
+                inverse_width = 1.0 / p.weff;
+                inverse_cross = cross_bin_weight(1.0, p.leff, p.weff);
             }
-            let weights = ModelWeights([1., Inv_L, Inv_W, Inv_LW]);
-            p.cdsc = weights.interpolate([m.cdsc, m.lcdsc, m.wcdsc, m.pcdsc]);
-            p.cdscb = weights.interpolate([m.cdscb, m.lcdscb, m.wcdscb, m.pcdscb]);
-            p.cdscd = weights.interpolate([m.cdscd, m.lcdscd, m.wcdscd, m.pcdscd]);
-            p.cit = weights.interpolate([m.cit, m.lcit, m.wcit, m.pcit]);
-            p.nfactor = weights.interpolate([m.nfactor, m.lnfactor, m.wnfactor, m.pnfactor]);
-            p.tnfactor = weights.interpolate([m.tnfactor, m.ltnfactor, m.wtnfactor, m.ptnfactor]);
-            p.xj = weights.interpolate([m.xj, m.lxj, m.wxj, m.pxj]);
-            p.vsat = weights.interpolate([m.vsat, m.lvsat, m.wvsat, m.pvsat]);
-            p.at = weights.interpolate([m.at, m.lat, m.wat, m.pat]);
-            p.a0 = weights.interpolate([m.a0, m.la0, m.wa0, m.pa0]);
-            p.ags = weights.interpolate([m.ags, m.lags, m.wags, m.pags]);
-            p.a1 = weights.interpolate([m.a1, m.la1, m.wa1, m.pa1]);
-            p.a2 = weights.interpolate([m.a2, m.la2, m.wa2, m.pa2]);
-            p.keta = weights.interpolate([m.keta, m.lketa, m.wketa, m.pketa]);
-            p.ketac = weights.interpolate([m.ketac, m.lketac, m.wketac, m.pketac]);
-            p.nsub = weights.interpolate([m.nsub, m.lnsub, m.wnsub, m.pnsub]);
-            p.ndep = weights.interpolate([m.ndep, m.lndep, m.wndep, m.pndep]);
-            p.nsd = weights.interpolate([m.nsd, m.lnsd, m.wnsd, m.pnsd]);
-            p.phin = weights.interpolate([m.phin, m.lphin, m.wphin, m.pphin]);
-            p.ngate = weights.interpolate([m.ngate, m.lngate, m.wngate, m.pngate]);
-            p.gamma1 = weights.interpolate([m.gamma1, m.lgamma1, m.wgamma1, m.pgamma1]);
-            p.gamma2 = weights.interpolate([m.gamma2, m.lgamma2, m.wgamma2, m.pgamma2]);
-            p.vbx = weights.interpolate([m.vbx, m.lvbx, m.wvbx, m.pvbx]);
-            p.vbm = weights.interpolate([m.vbm, m.lvbm, m.wvbm, m.pvbm]);
-            p.xt = weights.interpolate([m.xt, m.lxt, m.wxt, m.pxt]);
-            p.vfb = weights.interpolate([m.vfb, m.lvfb, m.wvfb, m.pvfb]);
-            p.k1 = weights.interpolate([m.k1, m.lk1, m.wk1, m.pk1]);
-            p.kt1 = weights.interpolate([m.kt1, m.lkt1, m.wkt1, m.pkt1]);
-            p.kt1l = weights.interpolate([m.kt1l, m.lkt1l, m.wkt1l, m.pkt1l]);
-            p.k2 = weights.interpolate([m.k2, m.lk2, m.wk2, m.pk2]);
-            p.kt2 = weights.interpolate([m.kt2, m.lkt2, m.wkt2, m.pkt2]);
-            p.k3 = weights.interpolate([m.k3, m.lk3, m.wk3, m.pk3]);
-            p.k3b = weights.interpolate([m.k3b, m.lk3b, m.wk3b, m.pk3b]);
-            p.w0 = weights.interpolate([m.w0, m.lw0, m.ww0, m.pw0]);
-            p.lpe0 = weights.interpolate([m.lpe0, m.llpe0, m.wlpe0, m.plpe0]);
-            p.lpeb = weights.interpolate([m.lpeb, m.llpeb, m.wlpeb, m.plpeb]);
-            p.dvtp0 = weights.interpolate([m.dvtp0, m.ldvtp0, m.wdvtp0, m.pdvtp0]);
-            p.dvtp1 = weights.interpolate([m.dvtp1, m.ldvtp1, m.wdvtp1, m.pdvtp1]);
-            p.dvtp2 = weights.interpolate([m.dvtp2, m.ldvtp2, m.wdvtp2, m.pdvtp2]);
-            p.dvtp3 = weights.interpolate([m.dvtp3, m.ldvtp3, m.wdvtp3, m.pdvtp3]);
-            p.dvtp4 = weights.interpolate([m.dvtp4, m.ldvtp4, m.wdvtp4, m.pdvtp4]);
-            p.dvtp5 = weights.interpolate([m.dvtp5, m.ldvtp5, m.wdvtp5, m.pdvtp5]);
-            p.dvt0 = weights.interpolate([m.dvt0, m.ldvt0, m.wdvt0, m.pdvt0]);
-            p.dvt1 = weights.interpolate([m.dvt1, m.ldvt1, m.wdvt1, m.pdvt1]);
-            p.dvt2 = weights.interpolate([m.dvt2, m.ldvt2, m.wdvt2, m.pdvt2]);
-            p.dvt0w = weights.interpolate([m.dvt0w, m.ldvt0w, m.wdvt0w, m.pdvt0w]);
-            p.dvt1w = weights.interpolate([m.dvt1w, m.ldvt1w, m.wdvt1w, m.pdvt1w]);
-            p.dvt2w = weights.interpolate([m.dvt2w, m.ldvt2w, m.wdvt2w, m.pdvt2w]);
-            p.drout = weights.interpolate([m.drout, m.ldrout, m.wdrout, m.pdrout]);
-            p.dsub = weights.interpolate([m.dsub, m.ldsub, m.wdsub, m.pdsub]);
-            p.vth0 = weights.interpolate([m.vth0, m.lvth0, m.wvth0, m.pvth0]);
-            p.ua = weights.interpolate([m.ua, m.lua, m.wua, m.pua]);
-            p.ua1 = weights.interpolate([m.ua1, m.lua1, m.wua1, m.pua1]);
-            p.ub = weights.interpolate([m.ub, m.lub, m.wub, m.r#pub]);
-            p.ub1 = weights.interpolate([m.ub1, m.lub1, m.wub1, m.pub1]);
-            p.uc = weights.interpolate([m.uc, m.luc, m.wuc, m.puc]);
-            p.uc1 = weights.interpolate([m.uc1, m.luc1, m.wuc1, m.puc1]);
-            p.ud = weights.interpolate([m.ud, m.lud, m.wud, m.pud]);
-            p.ud1 = weights.interpolate([m.ud1, m.lud1, m.wud1, m.pud1]);
-            p.up = weights.interpolate([m.up, m.lup, m.wup, m.pup]);
-            p.lp = weights.interpolate([m.lp, m.llp, m.wlp, m.plp]);
-            p.eu = weights.interpolate([m.eu, m.leu, m.weu, m.peu]);
-            p.u0 = weights.interpolate([m.u0, m.lu0, m.wu0, m.pu0]);
-            p.ute = weights.interpolate([m.ute, m.lute, m.wute, m.pute]);
-            p.ucs = weights.interpolate([m.ucs, m.lucs, m.wucs, m.pucs]);
-            p.ucste = weights.interpolate([m.ucste, m.lucste, m.wucste, m.pucste]);
-            p.voff = weights.interpolate([m.voff, m.lvoff, m.wvoff, m.pvoff]);
-            p.tvoff = weights.interpolate([m.tvoff, m.ltvoff, m.wtvoff, m.ptvoff]);
-            p.minv = weights.interpolate([m.minv, m.lminv, m.wminv, m.pminv]);
-            p.minvcv = weights.interpolate([m.minvcv, m.lminvcv, m.wminvcv, m.pminvcv]);
-            p.fprout = weights.interpolate([m.fprout, m.lfprout, m.wfprout, m.pfprout]);
-            p.pdits = weights.interpolate([m.pdits, m.lpdits, m.wpdits, m.ppdits]);
-            p.pditsd = weights.interpolate([m.pditsd, m.lpditsd, m.wpditsd, m.ppditsd]);
-            p.delta = weights.interpolate([m.delta, m.ldelta, m.wdelta, m.pdelta]);
-            p.rdsw = weights.interpolate([m.rdsw, m.lrdsw, m.wrdsw, m.prdsw]);
-            p.rdw = weights.interpolate([m.rdw, m.lrdw, m.wrdw, m.prdw]);
-            p.rsw = weights.interpolate([m.rsw, m.lrsw, m.wrsw, m.prsw]);
-            p.prwg = weights.interpolate([m.prwg, m.lprwg, m.wprwg, m.pprwg]);
-            p.prwb = weights.interpolate([m.prwb, m.lprwb, m.wprwb, m.pprwb]);
-            p.prt = weights.interpolate([m.prt, m.lprt, m.wprt, m.pprt]);
-            p.eta0 = weights.interpolate([m.eta0, m.leta0, m.weta0, m.peta0]);
-            p.teta0 = weights.interpolate([m.teta0, m.lteta0, m.wteta0, m.pteta0]);
-            p.tvoffcv = weights.interpolate([m.tvoffcv, m.ltvoffcv, m.wtvoffcv, m.ptvoffcv]);
-            p.etab = weights.interpolate([m.etab, m.letab, m.wetab, m.petab]);
-            p.pclm = weights.interpolate([m.pclm, m.lpclm, m.wpclm, m.ppclm]);
-            p.pdibl1 = weights.interpolate([m.pdibl1, m.lpdibl1, m.wpdibl1, m.ppdibl1]);
-            p.pdibl2 = weights.interpolate([m.pdibl2, m.lpdibl2, m.wpdibl2, m.ppdibl2]);
-            p.pdiblb = weights.interpolate([m.pdiblb, m.lpdiblb, m.wpdiblb, m.ppdiblb]);
-            p.pscbe1 = weights.interpolate([m.pscbe1, m.lpscbe1, m.wpscbe1, m.ppscbe1]);
-            p.pscbe2 = weights.interpolate([m.pscbe2, m.lpscbe2, m.wpscbe2, m.ppscbe2]);
-            p.pvag = weights.interpolate([m.pvag, m.lpvag, m.wpvag, m.ppvag]);
-            p.wr = weights.interpolate([m.wr, m.lwr, m.wwr, m.pwr]);
-            p.dwg = weights.interpolate([m.dwg, m.ldwg, m.wdwg, m.pdwg]);
-            p.dwb = weights.interpolate([m.dwb, m.ldwb, m.wdwb, m.pdwb]);
-            p.b0 = weights.interpolate([m.b0, m.lb0, m.wb0, m.pb0]);
-            p.b1 = weights.interpolate([m.b1, m.lb1, m.wb1, m.pb1]);
-            p.alpha0 = weights.interpolate([m.alpha0, m.lalpha0, m.walpha0, m.palpha0]);
-            p.alpha1 = weights.interpolate([m.alpha1, m.lalpha1, m.walpha1, m.palpha1]);
-            p.beta0 = weights.interpolate([m.beta0, m.lbeta0, m.wbeta0, m.pbeta0]);
-            p.agidl = weights.interpolate([m.agidl, m.lagidl, m.wagidl, m.pagidl]);
-            p.bgidl = weights.interpolate([m.bgidl, m.lbgidl, m.wbgidl, m.pbgidl]);
-            p.cgidl = weights.interpolate([m.cgidl, m.lcgidl, m.wcgidl, m.pcgidl]);
-            p.egidl = weights.interpolate([m.egidl, m.legidl, m.wegidl, m.pegidl]);
-            p.rgidl = weights.interpolate([m.rgidl, m.lrgidl, m.wrgidl, m.prgidl]);
-            p.kgidl = weights.interpolate([m.kgidl, m.lkgidl, m.wkgidl, m.pkgidl]);
-            p.fgidl = weights.interpolate([m.fgidl, m.lfgidl, m.wfgidl, m.pfgidl]);
-            p.agisl = weights.interpolate([m.agisl, m.lagisl, m.wagisl, m.pagisl]);
-            p.bgisl = weights.interpolate([m.bgisl, m.lbgisl, m.wbgisl, m.pbgisl]);
-            p.cgisl = weights.interpolate([m.cgisl, m.lcgisl, m.wcgisl, m.pcgisl]);
-            p.egisl = weights.interpolate([m.egisl, m.legisl, m.wegisl, m.pegisl]);
-            p.rgisl = weights.interpolate([m.rgisl, m.lrgisl, m.wrgisl, m.prgisl]);
-            p.kgisl = weights.interpolate([m.kgisl, m.lkgisl, m.wkgisl, m.pkgisl]);
-            p.fgisl = weights.interpolate([m.fgisl, m.lfgisl, m.wfgisl, m.pfgisl]);
-            p.aigc = weights.interpolate([m.aigc, m.laigc, m.waigc, m.paigc]);
-            p.bigc = weights.interpolate([m.bigc, m.lbigc, m.wbigc, m.pbigc]);
-            p.cigc = weights.interpolate([m.cigc, m.lcigc, m.wcigc, m.pcigc]);
-            p.aigsd = weights.interpolate([m.aigsd, m.laigsd, m.waigsd, m.paigsd]);
-            p.bigsd = weights.interpolate([m.bigsd, m.lbigsd, m.wbigsd, m.pbigsd]);
-            p.cigsd = weights.interpolate([m.cigsd, m.lcigsd, m.wcigsd, m.pcigsd]);
-            p.aigs = weights.interpolate([m.aigs, m.laigs, m.waigs, m.paigs]);
-            p.bigs = weights.interpolate([m.bigs, m.lbigs, m.wbigs, m.pbigs]);
-            p.cigs = weights.interpolate([m.cigs, m.lcigs, m.wcigs, m.pcigs]);
-            p.aigd = weights.interpolate([m.aigd, m.laigd, m.waigd, m.paigd]);
-            p.bigd = weights.interpolate([m.bigd, m.lbigd, m.wbigd, m.pbigd]);
-            p.cigd = weights.interpolate([m.cigd, m.lcigd, m.wcigd, m.pcigd]);
-            p.aigbacc = weights.interpolate([m.aigbacc, m.laigbacc, m.waigbacc, m.paigbacc]);
-            p.bigbacc = weights.interpolate([m.bigbacc, m.lbigbacc, m.wbigbacc, m.pbigbacc]);
-            p.cigbacc = weights.interpolate([m.cigbacc, m.lcigbacc, m.wcigbacc, m.pcigbacc]);
-            p.aigbinv = weights.interpolate([m.aigbinv, m.laigbinv, m.waigbinv, m.paigbinv]);
-            p.bigbinv = weights.interpolate([m.bigbinv, m.lbigbinv, m.wbigbinv, m.pbigbinv]);
-            p.cigbinv = weights.interpolate([m.cigbinv, m.lcigbinv, m.wcigbinv, m.pcigbinv]);
-            p.nigc = weights.interpolate([m.nigc, m.lnigc, m.wnigc, m.pnigc]);
-            p.nigbacc = weights.interpolate([m.nigbacc, m.lnigbacc, m.wnigbacc, m.pnigbacc]);
-            p.nigbinv = weights.interpolate([m.nigbinv, m.lnigbinv, m.wnigbinv, m.pnigbinv]);
-            p.ntox = weights.interpolate([m.ntox, m.lntox, m.wntox, m.pntox]);
-            p.eigbinv = weights.interpolate([m.eigbinv, m.leigbinv, m.weigbinv, m.peigbinv]);
-            p.pigcd = weights.interpolate([m.pigcd, m.lpigcd, m.wpigcd, m.ppigcd]);
-            p.poxedge = weights.interpolate([m.poxedge, m.lpoxedge, m.wpoxedge, m.ppoxedge]);
-            p.xrcrg1 = weights.interpolate([m.xrcrg1, m.lxrcrg1, m.wxrcrg1, m.pxrcrg1]);
-            p.xrcrg2 = weights.interpolate([m.xrcrg2, m.lxrcrg2, m.wxrcrg2, m.pxrcrg2]);
-            p.lambda = weights.interpolate([m.lambda, m.llambda, m.wlambda, m.plambda]);
-            p.vtl = weights.interpolate([m.vtl, m.lvtl, m.wvtl, m.pvtl]);
-            p.xn = weights.interpolate([m.xn, m.lxn, m.wxn, m.pxn]);
-            p.vfbsdoff = weights.interpolate([m.vfbsdoff, m.lvfbsdoff, m.wvfbsdoff, m.pvfbsdoff]);
-            p.tvfbsdoff =
-                weights.interpolate([m.tvfbsdoff, m.ltvfbsdoff, m.wtvfbsdoff, m.ptvfbsdoff]);
-            p.cgsl = weights.interpolate([m.cgsl, m.lcgsl, m.wcgsl, m.pcgsl]);
-            p.cgdl = weights.interpolate([m.cgdl, m.lcgdl, m.wcgdl, m.pcgdl]);
-            p.ckappas = weights.interpolate([m.ckappas, m.lckappas, m.wckappas, m.pckappas]);
-            p.ckappad = weights.interpolate([m.ckappad, m.lckappad, m.wckappad, m.pckappad]);
-            p.cf = weights.interpolate([m.cf, m.lcf, m.wcf, m.pcf]);
-            p.clc = weights.interpolate([m.clc, m.lclc, m.wclc, m.pclc]);
-            p.cle = weights.interpolate([m.cle, m.lcle, m.wcle, m.pcle]);
-            p.vfbcv = weights.interpolate([m.vfbcv, m.lvfbcv, m.wvfbcv, m.pvfbcv]);
-            p.acde = weights.interpolate([m.acde, m.lacde, m.wacde, m.pacde]);
-            p.moin = weights.interpolate([m.moin, m.lmoin, m.wmoin, m.pmoin]);
-            p.noff = weights.interpolate([m.noff, m.lnoff, m.wnoff, m.pnoff]);
-            p.voffcv = weights.interpolate([m.voffcv, m.lvoffcv, m.wvoffcv, m.pvoffcv]);
-            p.kvth0we = weights.interpolate([m.kvth0we, m.lkvth0we, m.wkvth0we, m.pkvth0we]);
-            p.k2we = weights.interpolate([m.k2we, m.lk2we, m.wk2we, m.pk2we]);
-            p.ku0we = weights.interpolate([m.ku0we, m.lku0we, m.wku0we, m.pku0we]);
-            p.abulkCVfactor = 1.0 + pow((p.clc / p.leffCV), p.cle);
-            T0 = (relative_temperature_change(Temp, Tnom));
-            PowWeffWr = pow(p.weffCJ * 1.0e6, p.wr) * h.nf;
-            T4 = 0.0;
-            T3 = T4;
-            T2 = T4;
-            T1 = T4;
-            p.ucs = p.ucs * pow(TRatio, p.ucste);
+            let weights = ModelWeights([1., inverse_length, inverse_width, inverse_cross]);
+            bind_size_bins(m, &mut p, weights);
+            p.abulkCVfactor = 1.0 + pow(p.clc / p.leffCV, p.cle);
+            t0 = relative_temperature_change(operating_temperature, nominal_temperature);
+            let width_resistance_scale = pow(p.weffCJ * 1.0e6, p.wr) * h.nf;
+            t4 = 0.0;
+            t3 = t4;
+            t2 = t4;
+            t1 = t4;
+            p.ucs *= pow(temperature_ratio, p.ucste);
             if m.tempMod == 0 {
-                p.ua = p.ua + p.ua1 * T0;
-                p.ub = p.ub + p.ub1 * T0;
-                p.uc = p.uc + p.uc1 * T0;
-                p.ud = p.ud + p.ud1 * T0;
-                p.vsattemp = p.vsat - p.at * T0;
-                T10 = p.prt * T0;
+                p.ua += p.ua1 * t0;
+                p.ub += p.ub1 * t0;
+                p.uc += p.uc1 * t0;
+                p.ud += p.ud1 * t0;
+                p.vsattemp = p.vsat - p.at * t0;
+                t10 = p.prt * t0;
                 if m.rdsMod != 0 {
-                    T1 = p.rdw + T10;
-                    T2 = m.rdwmin + T10;
-                    T3 = p.rsw + T10;
-                    T4 = m.rswmin + T10;
+                    t1 = p.rdw + t10;
+                    t2 = m.rdwmin + t10;
+                    t3 = p.rsw + t10;
+                    t4 = m.rswmin + t10;
                 }
-                p.rds0 = (p.rdsw + T10) * h.nf / PowWeffWr;
-                p.rdswmin = (m.rdswmin + T10) * h.nf / PowWeffWr;
+                p.rds0 = (p.rdsw + t10) * h.nf / width_resistance_scale;
+                p.rdswmin = (m.rdswmin + t10) * h.nf / width_resistance_scale;
             } else {
                 if m.tempMod == 3 {
-                    p.ua = p.ua * pow(TRatio, p.ua1);
-                    p.ub = p.ub * pow(TRatio, p.ub1);
-                    p.uc = p.uc * pow(TRatio, p.uc1);
-                    p.ud = p.ud * pow(TRatio, p.ud1);
+                    p.ua *= pow(temperature_ratio, p.ua1);
+                    p.ub *= pow(temperature_ratio, p.ub1);
+                    p.uc *= pow(temperature_ratio, p.uc1);
+                    p.ud *= pow(temperature_ratio, p.ud1);
                 } else {
-                    p.ua = p.ua * (1.0 + p.ua1 * delTemp);
-                    p.ub = p.ub * (1.0 + p.ub1 * delTemp);
-                    p.uc = p.uc * (1.0 + p.uc1 * delTemp);
-                    p.ud = p.ud * (1.0 + p.ud1 * delTemp);
+                    p.ua *= 1.0 + p.ua1 * temperature_delta;
+                    p.ub *= 1.0 + p.ub1 * temperature_delta;
+                    p.uc *= 1.0 + p.uc1 * temperature_delta;
+                    p.ud *= 1.0 + p.ud1 * temperature_delta;
                 }
-                p.vsattemp = p.vsat * (1.0 - p.at * delTemp);
-                T10 = 1.0 + p.prt * delTemp;
+                p.vsattemp = p.vsat * (1.0 - p.at * temperature_delta);
+                t10 = 1.0 + p.prt * temperature_delta;
                 if m.rdsMod != 0 {
-                    T1 = p.rdw * T10;
-                    T2 = m.rdwmin * T10;
-                    T3 = p.rsw * T10;
-                    T4 = m.rswmin * T10;
+                    t1 = p.rdw * t10;
+                    t2 = m.rdwmin * t10;
+                    t3 = p.rsw * t10;
+                    t4 = m.rswmin * t10;
                 }
-                p.rds0 = p.rdsw * T10 * h.nf / PowWeffWr;
-                p.rdswmin = m.rdswmin * T10 * h.nf / PowWeffWr;
+                p.rds0 = p.rdsw * t10 * h.nf / width_resistance_scale;
+                p.rdswmin = m.rdswmin * t10 * h.nf / width_resistance_scale;
             }
-            if T1 < 0.0 {
-                T1 = 0.0;
+            if t1 < 0.0 {
+                t1 = 0.0;
                 warnings
                     .push("Warning: Rdw at current temperature is negative; set to 0.".to_string());
             }
-            if T2 < 0.0 {
-                T2 = 0.0;
+            if t2 < 0.0 {
+                t2 = 0.0;
                 warnings.push(
                     "Warning: Rdwmin at current temperature is negative; set to 0.".to_string(),
                 );
             }
-            p.rd0 = T1 / PowWeffWr;
-            p.rdwmin = T2 / PowWeffWr;
-            if T3 < 0.0 {
-                T3 = 0.0;
+            p.rd0 = t1 / width_resistance_scale;
+            p.rdwmin = t2 / width_resistance_scale;
+            if t3 < 0.0 {
+                t3 = 0.0;
                 warnings
                     .push("Warning: Rsw at current temperature is negative; set to 0.".to_string());
             }
-            if T4 < 0.0 {
-                T4 = 0.0;
+            if t4 < 0.0 {
+                t4 = 0.0;
                 warnings.push(
                     "Warning: Rswmin at current temperature is negative; set to 0.".to_string(),
                 );
             }
-            p.rs0 = T3 / PowWeffWr;
-            p.rswmin = T4 / PowWeffWr;
+            p.rs0 = t3 / width_resistance_scale;
+            p.rswmin = t4 / width_resistance_scale;
             if p.u0 > 1.0 {
-                p.u0 = p.u0 / 1.0e4;
+                p.u0 /= 1.0e4;
             }
             let mobility_argument = -p.leff / p.lp;
-            T5 = if mobility_argument.abs() < 0.5 {
+            t5 = if mobility_argument.abs() < 0.5 {
                 (-p.up).mul_add(mobility_argument.exp_m1(), 1. - p.up)
             } else {
                 1. - p.up * exp(mobility_argument)
             };
-            p.u0temp = p.u0 * T5 * pow(TRatio, p.ute);
+            p.u0temp = p.u0 * t5 * pow(temperature_ratio, p.ute);
             if p.eu < 0.0 {
                 p.eu = 0.0;
                 warnings.push("Warning: eu has been negative; reset to 0.0.".to_string());
@@ -1509,28 +1312,28 @@ pub(super) fn temperature_instance(
                 p.ucs = 0.0;
                 warnings.push("Warning: ucs has been negative; reset to 0.0.".to_string());
             }
-            p.vfbsdoff = p.vfbsdoff * (1.0 + p.tvfbsdoff * delTemp);
-            p.voff = p.voff * (1.0 + p.tvoff * delTemp);
-            p.nfactor = p.nfactor + p.tnfactor * delTemp / Tnom;
-            p.voffcv = p.voffcv * (1.0 + p.tvoffcv * delTemp);
-            p.eta0 = p.eta0 + p.teta0 * delTemp / Tnom;
+            p.vfbsdoff *= 1.0 + p.tvfbsdoff * temperature_delta;
+            p.voff *= 1.0 + p.tvoff * temperature_delta;
+            p.nfactor += p.tnfactor * temperature_delta / nominal_temperature;
+            p.voffcv *= 1.0 + p.tvoffcv * temperature_delta;
+            p.eta0 += p.teta0 * temperature_delta / nominal_temperature;
             if (m.vtlGiven) && (m.vtl > 0.0) {
                 if m.lc < 0.0 {
                     p.lc = 0.0;
                 } else {
                     p.lc = m.lc;
                 }
-                T0 = p.leff / (p.xn * p.leff + p.lc);
-                p.tfactor = (1.0 - T0) / (1.0 + T0);
+                t0 = p.leff / (p.xn * p.leff + p.lc);
+                p.tfactor = (1.0 - t0) / (1.0 + t0);
             }
             p.cgdo = (m.cgdo + p.cf) * p.weffCV;
             p.cgso = (m.cgso + p.cf) * p.weffCV;
             p.cgbo = m.cgbo * p.leffCV * h.nf;
             if !m.ndepGiven && m.gamma1Given {
-                T0 = p.gamma1 * m.coxe;
-                p.ndep = 3.01248e22 * T0 * T0;
+                t0 = p.gamma1 * m.coxe;
+                p.ndep = 3.01248e22 * t0 * t0;
             }
-            p.phi = Vtm0 * log(p.ndep / ni) + p.phin + 0.4;
+            p.phi = nominal_thermal_voltage * log(p.ndep / ni) + p.phin + 0.4;
             if p.phi <= 0.0 {
                 warnings.push(format!(
                     "Fatal: Phi = {} is not positive. Please check Phin and Ndep",
@@ -1541,34 +1344,33 @@ pub(super) fn temperature_instance(
                     c_g(p.phin),
                     c_g(p.ndep)
                 ));
-                Fatal_Flag = 1;
             }
             p.sqrtPhi = sqrt(p.phi);
             p.phis3 = p.sqrtPhi * p.phi;
-            p.Xdep0 = sqrt(2.0 * epssub / (Charge_q * p.ndep * 1.0e6)) * p.sqrtPhi;
+            p.Xdep0 = sqrt(2.0 * epssub / (CHARGE_Q * p.ndep * 1.0e6)) * p.sqrtPhi;
             p.sqrtXdep0 = sqrt(p.Xdep0);
             if m.mtrlMod == 0 {
                 p.litl = sqrt(3.0 * 3.9 / epsrox * p.xj * toxe);
             } else {
                 p.litl = sqrt(m.epsrsub / epsrox * p.xj * toxe);
             }
-            p.vbi = Vtm0 * log(p.nsd * p.ndep / (ni * ni));
+            p.vbi = nominal_thermal_voltage * log(p.nsd * p.ndep / (ni * ni));
             if m.mtrlMod == 0 {
                 if p.ngate > 0.0 {
-                    p.vfbsd = Vtm0 * log(p.ngate / p.nsd);
+                    p.vfbsd = nominal_thermal_voltage * log(p.ngate / p.nsd);
                 } else {
                     p.vfbsd = 0.0;
                 }
             } else {
-                T0 = Vtm0 * log(p.nsd / ni);
-                T1 = 0.5 * Eg0;
-                if T0 > T1 {
-                    T0 = T1;
+                t0 = nominal_thermal_voltage * log(p.nsd / ni);
+                t1 = 0.5 * nominal_bandgap;
+                if t0 > t1 {
+                    t0 = t1;
                 }
-                T2 = m.easub + T1 - f64::from(m.r#type) * T0;
-                p.vfbsd = m.phig - T2;
+                t2 = m.easub + t1 - f64::from(m.r#type) * t0;
+                p.vfbsd = m.phig - t2;
             }
-            p.cdep0 = sqrt(Charge_q * epssub * p.ndep * 1.0e6 / 2.0 / p.phi);
+            p.cdep0 = sqrt(CHARGE_Q * epssub * p.ndep * 1.0e6 / 2.0 / p.phi);
             p.ToxRatio = exp(p.ntox * log(m.toxref / toxe)) / toxe / toxe;
             p.ToxRatioEdge = exp(p.ntox * log(m.toxref / (toxe * p.poxedge)))
                 / toxe
@@ -1585,7 +1387,7 @@ pub(super) fn temperature_instance(
             } else {
                 1.16645e12
             };
-            if m.v48intVersion <= BSIM4v48V480 {
+            if m.v48intVersion <= BSIM4_V48_V480 {
                 p.AechvbEdgeS = p.Aechvb * p.weff * m.dlcig * p.ToxRatioEdge;
             } else {
                 if m.dlcig < 0.0 {
@@ -1612,8 +1414,8 @@ pub(super) fn temperature_instance(
             p.mstarcv = 0.5 + atan(p.minvcv) / PI;
             p.voffcbn = p.voff + m.voffl / p.leff;
             p.voffcbncv = p.voffcv + m.voffcvl / p.leff;
-            p.ldeb = sqrt(epssub * Vtm0 / (Charge_q * p.ndep * 1.0e6)) / 3.0;
-            p.acde *= pow((p.ndep / 2.0e16), -0.25);
+            p.ldeb = sqrt(epssub * nominal_thermal_voltage / (CHARGE_Q * p.ndep * 1.0e6)) / 3.0;
+            p.acde *= pow(p.ndep / 2.0e16, -0.25);
             if m.k1Given || m.k2Given {
                 if !m.k1Given {
                     warnings.push("Warning: k1 should be specified with k2.".to_string());
@@ -1657,25 +1459,23 @@ pub(super) fn temperature_instance(
                 if !m.gamma2Given {
                     p.gamma2 = 5.753e-12 * sqrt(p.nsub) / m.coxe;
                 }
-                T0 = p.gamma1 - p.gamma2;
-                p.k2 = body_coefficient(p.phi, p.vbx, p.vbm, T0);
+                t0 = p.gamma1 - p.gamma2;
+                p.k2 = body_coefficient(p.phi, p.vbx, p.vbm, t0);
                 p.k1 = (-2.0 * p.k2).mul_add(sqrt(p.phi - p.vbm), p.gamma2);
             }
             if !m.vfbGiven {
                 if m.vth0Given {
                     p.vfb = f64::from(m.r#type) * p.vth0 - p.phi - p.k1 * p.sqrtPhi;
-                } else {
-                    if (m.mtrlMod != 0) && (m.phigGiven) && (m.nsubGiven) {
-                        T0 = Vtm0 * log(p.nsub / ni);
-                        T1 = 0.5 * Eg0;
-                        if T0 > T1 {
-                            T0 = T1;
-                        }
-                        T2 = m.easub + T1 + f64::from(m.r#type) * T0;
-                        p.vfb = m.phig - T2;
-                    } else {
-                        p.vfb = -1.0;
+                } else if (m.mtrlMod != 0) && (m.phigGiven) && (m.nsubGiven) {
+                    t0 = nominal_thermal_voltage * log(p.nsub / ni);
+                    t1 = 0.5 * nominal_bandgap;
+                    if t0 > t1 {
+                        t0 = t1;
                     }
+                    t2 = m.easub + t1 + f64::from(m.r#type) * t0;
+                    p.vfb = m.phig - t2;
+                } else {
+                    p.vfb = -1.0;
                 }
             }
             if !m.vth0Given {
@@ -1683,204 +1483,108 @@ pub(super) fn temperature_instance(
             }
             p.k1ox = p.k1 * toxe / m.toxm;
             tmp = sqrt(epssub / (epsrox * EPS0) * toxe * p.Xdep0);
-            T0 = p.dsub * p.leff / tmp;
-            p.theta0vb0 = short_channel_factor(T0);
-            T0 = p.drout * p.leff / tmp;
-            T5 = short_channel_factor(T0);
-            p.thetaRout = p.pdibl1 * T5 + p.pdibl2;
+            t0 = p.dsub * p.leff / tmp;
+            p.theta0vb0 = short_channel_factor(t0);
+            t0 = p.drout * p.leff / tmp;
+            t5 = short_channel_factor(t0);
+            p.thetaRout = p.pdibl1 * t5 + p.pdibl2;
             tmp = sqrt(p.Xdep0);
             tmp1 = p.vbi - p.phi;
             tmp2 = m.factor1 * tmp;
-            T0 = p.dvt1w * p.weff * p.leff / tmp2;
-            T8 = short_channel_factor(T0);
-            T0 = p.dvt0w * T8;
-            T8 = T0 * tmp1;
-            T0 = p.dvt1 * p.leff / tmp2;
-            T9 = short_channel_factor(T0);
-            T9 = p.dvt0 * T9 * tmp1;
-            T4 = toxe * p.phi / (p.weff + p.w0);
-            T0 = sqrt_one_plus_difference(p.lpe0 / p.leff);
+            t0 = p.dvt1w * p.weff * p.leff / tmp2;
+            let mut t8 = short_channel_factor(t0);
+            t0 = p.dvt0w * t8;
+            t8 = t0 * tmp1;
+            t0 = p.dvt1 * p.leff / tmp2;
+            t9 = short_channel_factor(t0);
+            t9 = p.dvt0 * t9 * tmp1;
+            t4 = toxe * p.phi / (p.weff + p.w0);
+            t0 = sqrt_one_plus_difference(p.lpe0 / p.leff);
             if (m.tempMod == 1) || (m.tempMod == 0) {
-                T3 = (p.kt1 + p.kt1l / p.leff) * (relative_temperature_change(Temp, Tnom));
+                t3 = (p.kt1 + p.kt1l / p.leff)
+                    * relative_temperature_change(operating_temperature, nominal_temperature);
             }
             if (m.tempMod == 2) || (m.tempMod == 3) {
-                T3 = -p.kt1 * (relative_temperature_change(Temp, Tnom));
+                t3 = -p.kt1
+                    * relative_temperature_change(operating_temperature, nominal_temperature);
             }
-            T5 = p.k1ox * T0 * p.sqrtPhi + T3;
-            p.vfbzbfactor = -T8 - T9 + p.k3 * T4 + T5 - p.phi - p.k1 * p.sqrtPhi;
-            wlod = m.wlod;
-            if m.wlod < 0.0 {
+            t5 = p.k1ox * t0 * p.sqrtPhi + t3;
+            p.vfbzbfactor = -t8 - t9 + p.k3 * t4 + t5 - p.phi - p.k1 * p.sqrtPhi;
+            let wlod = if m.wlod < 0.0 {
                 warnings.push(format!(
                     "Warning: WLOD = {} is less than 0. 0.0 is used",
                     c_g(m.wlod)
                 ));
-                wlod = 0.0;
-            }
-            T0 = pow(Lnew, m.llodku0);
-            W_tmp = Wnew + wlod;
-            T1 = pow(W_tmp, m.wlodku0);
-            tmp1 = m.lku0 / T0 + m.wku0 / T1 + m.pku0 / (T0 * T1);
+                0.0
+            } else {
+                m.wlod
+            };
+            t0 = pow(adjusted_length, m.llodku0);
+            let stress_width = adjusted_width + wlod;
+            t1 = pow(stress_width, m.wlodku0);
+            tmp1 = m.lku0 / t0 + m.wku0 / t1 + m.pku0 / (t0 * t1);
             p.ku0 = 1.0 + tmp1;
-            T0 = pow(Lnew, m.llodvth);
-            T1 = pow(W_tmp, m.wlodvth);
-            tmp1 = m.lkvth0 / T0 + m.wkvth0 / T1 + m.pkvth0 / (T0 * T1);
+            t0 = pow(adjusted_length, m.llodvth);
+            t1 = pow(stress_width, m.wlodvth);
+            tmp1 = m.lkvth0 / t0 + m.wkvth0 / t1 + m.pkvth0 / (t0 * t1);
             p.kvth0 = 1.0 + tmp1;
             p.kvth0 = sqrt(p.kvth0 * p.kvth0 + DELTA);
-            T0 = (relative_temperature_change(Temp, Tnom));
-            p.ku0temp = p.ku0 * (1.0 + m.tku0 * T0) + DELTA;
-            Inv_saref = 1.0 / (m.saref + 0.5 * Ldrn);
-            Inv_sbref = 1.0 / (m.sbref + 0.5 * Ldrn);
-            p.inv_od_ref = Inv_saref + Inv_sbref;
+            t0 = relative_temperature_change(operating_temperature, nominal_temperature);
+            p.ku0temp = p.ku0 * (1.0 + m.tku0 * t0) + DELTA;
+            let reference_source_reciprocal = 1.0 / (m.saref + 0.5 * drawn_length);
+            let reference_drain_reciprocal = 1.0 / (m.sbref + 0.5 * drawn_length);
+            p.inv_od_ref = reference_source_reciprocal + reference_drain_reciprocal;
             p.rho_ref = m.ku0 / p.ku0temp * p.inv_od_ref;
             if m.mobMod == 3 {
-                lt1 = m.factor1 * p.sqrtXdep0;
-                T0 = p.dvt1 * p.leff / lt1;
-                Theta0 = short_channel_factor(T0);
+                let lt1 = m.factor1 * p.sqrtXdep0;
+                t0 = p.dvt1 * p.leff / lt1;
+                let short_channel_rolloff = short_channel_factor(t0);
                 tmp1 = epssub / p.Xdep0;
                 tmp2 = p.nfactor * tmp1;
-                tmp3 = (tmp2 + p.cdsc * Theta0 + p.cit) / m.coxe;
-                if tmp3 >= -0.5 {
-                    n0 = 1.0 + tmp3;
+                tmp3 = (tmp2 + p.cdsc * short_channel_rolloff + p.cit) / m.coxe;
+                let n0 = if tmp3 >= -0.5 {
+                    1.0 + tmp3
                 } else {
-                    T0 = 1.0 / (3.0 + 8.0 * tmp3);
-                    n0 = (1.0 + 3.0 * tmp3) * T0;
-                }
-                T0 = n0 * m.vtm;
-                T1 = p.voffcbn;
-                T2 = T1 / T0;
-                if T2 < -EXP_THRESHOLD {
-                    T3 = m.coxe * MIN_EXP / p.cdep0;
-                } else if T2 > EXP_THRESHOLD {
-                    T3 = m.coxe * MAX_EXP / p.cdep0;
+                    t0 = 1.0 / (3.0 + 8.0 * tmp3);
+                    (1.0 + 3.0 * tmp3) * t0
+                };
+                t0 = n0 * m.vtm;
+                t1 = p.voffcbn;
+                t2 = t1 / t0;
+                if t2 < -EXP_THRESHOLD {
+                    t3 = m.coxe * MIN_EXP / p.cdep0;
+                } else if t2 > EXP_THRESHOLD {
+                    t3 = m.coxe * MAX_EXP / p.cdep0;
                 } else {
-                    T3 = exp(T2) * m.coxe / p.cdep0;
+                    t3 = exp(t2) * m.coxe / p.cdep0;
                 }
-                T4 = p.mstar + T3 * n0;
-                p.VgsteffVth = T0 * log(2.0) / T4;
+                t4 = p.mstar + t3 * n0;
+                p.VgsteffVth = t0 * log(2.0) / t4;
             }
-            T0 = -p.dvtp3 * log(p.leff);
-            T1 = dexp(T0);
-            p.dvtp2factor = p.dvtp5 + p.dvtp2 * T1;
+            t0 = -p.dvtp3 * log(p.leff);
+            t1 = dexp(t0);
+            p.dvtp2factor = p.dvtp5 + p.dvtp2 * t1;
         }
-        if (h.sa > 0.0) && (h.sb > 0.0) && ((h.nf == 1.0) || ((h.nf > 1.0) && (h.sd > 0.0))) {
-            Inv_sa = 0.0;
-            Inv_sb = 0.0;
-            kvsat = m.kvsat;
-            if m.kvsat < -1.0 {
-                warnings.push(format!(
-                    "Warning: KVSAT = {} is too small; -1.0 is used.",
-                    c_g(m.kvsat)
-                ));
-                kvsat = -1.0;
-            }
-            if m.kvsat > 1.0 {
-                warnings.push(format!(
-                    "Warning: KVSAT = {} is too big; 1.0 is used.",
-                    c_g(m.kvsat)
-                ));
-                kvsat = 1.0;
-            }
-            i = 0;
-            while f64::from(i) < h.nf {
-                T0 = 1.0 / h.nf / (h.sa + 0.5 * Ldrn + f64::from(i) * (h.sd + Ldrn));
-                T1 = 1.0 / h.nf / (h.sb + 0.5 * Ldrn + f64::from(i) * (h.sd + Ldrn));
-                Inv_sa += T0;
-                Inv_sb += T1;
-                i += 1;
-            }
-            Inv_ODeff = Inv_sa + Inv_sb;
-            rho = m.ku0 / p.ku0temp * Inv_ODeff;
-            T0 = (1.0 + rho) / (1.0 + p.rho_ref);
-            h.u0temp = p.u0temp * T0;
-            T1 = (1.0 + kvsat * rho) / (1.0 + kvsat * p.rho_ref);
-            h.vsattemp = p.vsattemp * T1;
-            OD_offset = Inv_ODeff - p.inv_od_ref;
-            dvth0_lod = m.kvth0 / p.kvth0 * OD_offset;
-            dk2_lod = m.stk2 / pow(p.kvth0, m.lodk2) * OD_offset;
-            deta0_lod = m.steta0 / pow(p.kvth0, m.lodeta0) * OD_offset;
-            h.vth0 = p.vth0 + dvth0_lod;
-            h.eta0 = p.eta0 + deta0_lod;
-            h.k2 = p.k2 + dk2_lod;
-        } else {
-            h.u0temp = p.u0temp;
-            h.vth0 = p.vth0;
-            h.vsattemp = p.vsattemp;
-            h.eta0 = p.eta0;
-            h.k2 = p.k2;
-        }
-        if m.wpemod != 0.0 {
-            if (!h.scaGiven) && (!h.scbGiven) && (!h.sccGiven) {
-                if (h.scGiven) && (h.sc > 0.0) {
-                    h.sca = well_proximity_rational(h.sc, Wdrn, m.scref);
-                    h.scb = well_proximity_exp(h.sc, Wdrn, m.scref, 10., 0.1);
-                    h.scc = well_proximity_exp(h.sc, Wdrn, m.scref, 20., 0.05);
-                } else {
-                    warnings.push("Warning: No WPE as none of SCA, SCB, SCC, SC is given and/or SC not positive.".to_string());
-                }
-            }
-            if h.sca < 0.0 {
-                warnings.push(format!(
-                    "Warning: SCA = {} is negative. Set to 0.0.",
-                    c_g(h.sca)
-                ));
-                h.sca = 0.0;
-            }
-            if h.scb < 0.0 {
-                warnings.push(format!(
-                    "Warning: SCB = {} is negative. Set to 0.0.",
-                    c_g(h.scb)
-                ));
-                h.scb = 0.0;
-            }
-            if h.scc < 0.0 {
-                warnings.push(format!(
-                    "Warning: SCC = {} is negative. Set to 0.0.",
-                    c_g(h.scc)
-                ));
-                h.scc = 0.0;
-            }
-            if h.sc < 0.0 {
-                warnings.push(format!(
-                    "Warning: SC = {} is negative. Set to 0.0.",
-                    c_g(h.sc)
-                ));
-                h.sc = 0.0;
-            }
-            sceff = h.sca + m.web * h.scb + m.wec * h.scc;
-            h.vth0 += p.kvth0we * sceff;
-            h.k2 += p.k2we * sceff;
-            T3 = 1.0 + p.ku0we * sceff;
-            if T3 <= 0.0 {
-                T3 = 0.0;
-                warnings.push(format!(
-                    "Warning: ku0we = {} is negatively too high. Negative mobility! ",
-                    c_g(p.ku0we)
-                ));
-            }
-            h.u0temp *= T3;
-        }
+        apply_length_of_diffusion(m, h, &p, drawn_length, warnings);
+        apply_well_proximity(m, h, &p, drawn_width_per_finger, warnings);
         h.vth0 += h.delvto;
         h.vfb = p.vfb + f64::from(m.r#type) * h.delvto;
         h.u0temp = p.u0temp * h.mulu0;
-        T3 = f64::from(m.r#type) * h.vth0 - h.vfb - p.phi;
-        T4 = T3 + T3;
-        T5 = 2.5 * T3;
-        h.vtfbphi1 = if m.r#type == NMOS { T4 } else { T5 };
+        t3 = f64::from(m.r#type) * h.vth0 - h.vfb - p.phi;
+        t4 = t3 + t3;
+        t5 = 2.5 * t3;
+        h.vtfbphi1 = if m.r#type == NMOS { t4 } else { t5 };
         if h.vtfbphi1 < 0.0 {
             h.vtfbphi1 = 0.0;
         }
-        h.vtfbphi2 = 4.0 * T3;
+        h.vtfbphi2 = 4.0 * t3;
         if h.vtfbphi2 < 0.0 {
             h.vtfbphi2 = 0.0;
         }
         if h.k2 < 0.0 {
-            T0 = 0.5 * p.k1 / h.k2;
-            h.vbsc = 0.9 * (p.phi - T0 * T0);
-            if h.vbsc > -3.0 {
-                h.vbsc = -3.0;
-            } else if h.vbsc < -30.0 {
-                h.vbsc = -30.0;
-            }
+            t0 = 0.5 * p.k1 / h.k2;
+            h.vbsc = 0.9 * (p.phi - t0 * t0);
+            h.vbsc = h.vbsc.clamp(-30.0, -3.0);
         } else {
             h.vbsc = -30.0;
         }
@@ -1891,103 +1595,9 @@ pub(super) fn temperature_instance(
         h.vfbzb = p.vfbzbfactor + f64::from(m.r#type) * h.vth0;
         h.cgso = p.cgso;
         h.cgdo = p.cgdo;
-        lnl = log(p.leff * 1.0e6);
-        lnw = log(p.weff * 1.0e6);
-        lnnf = log(h.nf);
-        bodymode = 5.0;
-        if (!m.rbps0Given) || (!m.rbpd0Given) {
-            bodymode = 1.0;
-        } else if (!m.rbsbx0Given && !m.rbsby0Given) || (!m.rbdbx0Given && !m.rbdby0Given) {
-            bodymode = 3.0;
-        }
-        if h.rbodyMod == 2 {
-            let body_weights = ModelWeights([1., lnl, lnw, lnnf]);
-            if bodymode == 5.0 {
-                rbsbx =
-                    ExpScale::new(body_weights.interpolate([0., m.rbsdbxl, m.rbsdbxw, m.rbsdbxnf]))
-                        .apply(m.rbsbx0);
-                rbsby =
-                    ExpScale::new(body_weights.interpolate([0., m.rbsdbyl, m.rbsdbyw, m.rbsdbynf]))
-                        .apply(m.rbsby0);
-                h.rbsb = parallel_resistance(rbsbx, rbsby);
-                rbdbx =
-                    ExpScale::new(body_weights.interpolate([0., m.rbsdbxl, m.rbsdbxw, m.rbsdbxnf]))
-                        .apply(m.rbdbx0);
-                rbdby =
-                    ExpScale::new(body_weights.interpolate([0., m.rbsdbyl, m.rbsdbyw, m.rbsdbynf]))
-                        .apply(m.rbdby0);
-                h.rbdb = parallel_resistance(rbdbx, rbdby);
-            }
-            if (bodymode == 3.0) || (bodymode == 5.0) {
-                h.rbps = ExpScale::new(body_weights.interpolate([0., m.rbpsl, m.rbpsw, m.rbpsnf]))
-                    .apply(m.rbps0);
-                h.rbpd = ExpScale::new(body_weights.interpolate([0., m.rbpdl, m.rbpdw, m.rbpdnf]))
-                    .apply(m.rbpd0);
-            }
-            rbpbx = ExpScale::new(body_weights.interpolate([0., m.rbpbxl, m.rbpbxw, m.rbpbxnf]))
-                .apply(m.rbpbx0);
-            rbpby = ExpScale::new(body_weights.interpolate([0., m.rbpbyl, m.rbpbyw, m.rbpbynf]))
-                .apply(m.rbpby0);
-            h.rbpb = parallel_resistance(rbpbx, rbpby);
-        }
-        if (h.rbodyMod == 1) || ((h.rbodyMod == 2) && (bodymode == 5.0)) {
-            if h.rbdb < 1.0e-3 {
-                h.grbdb = 1.0e3;
-            } else {
-                h.grbdb = m.gbmin + 1.0 / h.rbdb;
-            }
-            if h.rbpb < 1.0e-3 {
-                h.grbpb = 1.0e3;
-            } else {
-                h.grbpb = m.gbmin + 1.0 / h.rbpb;
-            }
-            if h.rbps < 1.0e-3 {
-                h.grbps = 1.0e3;
-            } else {
-                h.grbps = m.gbmin + 1.0 / h.rbps;
-            }
-            if h.rbsb < 1.0e-3 {
-                h.grbsb = 1.0e3;
-            } else {
-                h.grbsb = m.gbmin + 1.0 / h.rbsb;
-            }
-            if h.rbpd < 1.0e-3 {
-                h.grbpd = 1.0e3;
-            } else {
-                h.grbpd = m.gbmin + 1.0 / h.rbpd;
-            }
-        }
-        if (h.rbodyMod == 2) && (bodymode == 3.0) {
-            h.grbsb = m.gbmin;
-            h.grbdb = h.grbsb;
-            if h.rbpb < 1.0e-3 {
-                h.grbpb = 1.0e3;
-            } else {
-                h.grbpb = m.gbmin + 1.0 / h.rbpb;
-            }
-            if h.rbps < 1.0e-3 {
-                h.grbps = 1.0e3;
-            } else {
-                h.grbps = m.gbmin + 1.0 / h.rbps;
-            }
-            if h.rbpd < 1.0e-3 {
-                h.grbpd = 1.0e3;
-            } else {
-                h.grbpd = m.gbmin + 1.0 / h.rbpd;
-            }
-        }
-        if (h.rbodyMod == 2) && (bodymode == 1.0) {
-            h.grbsb = m.gbmin;
-            h.grbdb = h.grbsb;
-            h.grbpd = 1.0e3;
-            h.grbps = h.grbpd;
-            if h.rbpb < 1.0e-3 {
-                h.grbpb = 1.0e3;
-            } else {
-                h.grbpb = m.gbmin + 1.0 / h.rbpb;
-            }
-        }
-        h.grgeltd = m.rshg * (h.xgw + p.weffCJ / 3.0 / h.ngcon) / (h.ngcon * h.nf * (Lnew - m.xgl));
+        prepare_body_network(m, h, &p);
+        h.grgeltd = m.rshg * (h.xgw + p.weffCJ / 3.0 / h.ngcon)
+            / (h.ngcon * h.nf * (adjusted_length - m.xgl));
         if h.grgeltd > 0.0 {
             h.grgeltd = 1.0 / h.grgeltd;
         } else {
@@ -1996,9 +1606,9 @@ pub(super) fn temperature_instance(
                 warnings.push("Warning: The gate conductance reset to 1.0e3 mho.".to_string());
             }
         }
-        DMCGeff = m.dmcg - m.dmcgt;
-        DMCIeff = m.dmci;
-        DMDGeff = m.dmdg - m.dmcgt;
+        let gate_contact_distance = m.dmcg - m.dmcgt;
+        let isolation_contact_distance = m.dmci;
+        let merged_diffusion_distance = m.dmdg - m.dmcgt;
         if h.sourcePerimeterGiven {
             if h.sourcePerimeter == 0.0 {
                 h.Pseff = 0.0;
@@ -2008,25 +1618,24 @@ pub(super) fn temperature_instance(
                         .to_string(),
                 );
                 h.Pseff = 0.0;
+            } else if m.perMod == 0 {
+                h.Pseff = h.sourcePerimeter;
             } else {
-                if m.perMod == 0 {
-                    h.Pseff = h.sourcePerimeter;
-                } else {
-                    h.Pseff = h.sourcePerimeter - p.weffCJ * h.nf;
-                }
+                h.Pseff = h.sourcePerimeter - p.weffCJ * h.nf;
             }
         } else {
-            (h.Pseff, dumPd, dumAs, dumAd) = pa_eff_geo(
+            h.Pseff = pa_eff_geo(
                 h.nf,
                 h.geoMod,
                 h.min,
                 p.weffCJ,
-                DMCGeff,
-                DMCIeff,
-                DMDGeff,
-                (h.Pseff, dumPd, dumAs, dumAd),
+                gate_contact_distance,
+                isolation_contact_distance,
+                merged_diffusion_distance,
+                (h.Pseff, 0., 0., 0.),
                 warnings,
-            );
+            )
+            .0;
         }
         if h.Pseff < 0.0 {
             h.Pseff = 0.0;
@@ -2041,25 +1650,24 @@ pub(super) fn temperature_instance(
                         .to_string(),
                 );
                 h.Pdeff = 0.0;
+            } else if m.perMod == 0 {
+                h.Pdeff = h.drainPerimeter;
             } else {
-                if m.perMod == 0 {
-                    h.Pdeff = h.drainPerimeter;
-                } else {
-                    h.Pdeff = h.drainPerimeter - p.weffCJ * h.nf;
-                }
+                h.Pdeff = h.drainPerimeter - p.weffCJ * h.nf;
             }
         } else {
-            (dumPs, h.Pdeff, dumAs, dumAd) = pa_eff_geo(
+            h.Pdeff = pa_eff_geo(
                 h.nf,
                 h.geoMod,
                 h.min,
                 p.weffCJ,
-                DMCGeff,
-                DMCIeff,
-                DMDGeff,
-                (dumPs, h.Pdeff, dumAs, dumAd),
+                gate_contact_distance,
+                isolation_contact_distance,
+                merged_diffusion_distance,
+                (0., h.Pdeff, 0., 0.),
                 warnings,
-            );
+            )
+            .1;
         }
         if h.Pdeff < 0.0 {
             h.Pdeff = 0.0;
@@ -2068,17 +1676,18 @@ pub(super) fn temperature_instance(
         if h.sourceAreaGiven {
             h.Aseff = h.sourceArea;
         } else {
-            (dumPs, dumPd, h.Aseff, dumAd) = pa_eff_geo(
+            h.Aseff = pa_eff_geo(
                 h.nf,
                 h.geoMod,
                 h.min,
                 p.weffCJ,
-                DMCGeff,
-                DMCIeff,
-                DMDGeff,
-                (dumPs, dumPd, h.Aseff, dumAd),
+                gate_contact_distance,
+                isolation_contact_distance,
+                merged_diffusion_distance,
+                (0., 0., h.Aseff, 0.),
                 warnings,
-            );
+            )
+            .2;
         }
         if h.Aseff < 0.0 {
             h.Aseff = 0.0;
@@ -2087,17 +1696,18 @@ pub(super) fn temperature_instance(
         if h.drainAreaGiven {
             h.Adeff = h.drainArea;
         } else {
-            (dumPs, dumPd, dumAs, h.Adeff) = pa_eff_geo(
+            h.Adeff = pa_eff_geo(
                 h.nf,
                 h.geoMod,
                 h.min,
                 p.weffCJ,
-                DMCGeff,
-                DMCIeff,
-                DMDGeff,
-                (dumPs, dumPd, dumAs, h.Adeff),
+                gate_contact_distance,
+                isolation_contact_distance,
+                merged_diffusion_distance,
+                (0., 0., 0., h.Adeff),
                 warnings,
-            );
+            )
+            .3;
         }
         if h.Adeff < 0.0 {
             h.Adeff = 0.0;
@@ -2117,9 +1727,9 @@ pub(super) fn temperature_instance(
                     h.min,
                     p.weffCJ,
                     m.sheetResistance,
-                    DMCGeff,
-                    DMCIeff,
-                    DMDGeff,
+                    gate_contact_distance,
+                    isolation_contact_distance,
+                    merged_diffusion_distance,
                     1,
                     warnings,
                 );
@@ -2147,9 +1757,9 @@ pub(super) fn temperature_instance(
                     h.min,
                     p.weffCJ,
                     m.sheetResistance,
-                    DMCGeff,
-                    DMCIeff,
-                    DMDGeff,
+                    gate_contact_distance,
+                    isolation_contact_distance,
+                    merged_diffusion_distance,
                     0,
                     warnings,
                 );
@@ -2245,125 +1855,127 @@ pub(super) fn temperature_instance(
             }
             None => {}
         }
-        T0 = (relative_temperature_change(Temp, Tnom));
-        m.njtsstemp = m.njts * (1.0 + m.tnjts * T0);
-        m.njtsswstemp = m.njtssw * (1.0 + m.tnjtssw * T0);
-        m.njtsswgstemp = m.njtsswg * (1.0 + m.tnjtsswg * T0);
-        m.njtsdtemp = m.njtsd * (1.0 + m.tnjtsd * T0);
-        m.njtsswdtemp = m.njtsswd * (1.0 + m.tnjtsswd * T0);
-        m.njtsswgdtemp = m.njtsswgd * (1.0 + m.tnjtsswgd * T0);
-        T7 = Eg0 / m.vtm * T0;
-        T9 = m.xtss * T7;
-        T1 = dexp(T9);
-        T9 = m.xtsd * T7;
-        T2 = dexp(T9);
-        T9 = m.xtssws * T7;
-        T3 = dexp(T9);
-        T9 = m.xtsswd * T7;
-        T4 = dexp(T9);
-        T9 = m.xtsswgs * T7;
-        T5 = dexp(T9);
-        T9 = m.xtsswgd * T7;
-        T6 = dexp(T9);
+        t0 = relative_temperature_change(operating_temperature, nominal_temperature);
+        m.njtsstemp = m.njts * (1.0 + m.tnjts * t0);
+        m.njtsswstemp = m.njtssw * (1.0 + m.tnjtssw * t0);
+        m.njtsswgstemp = m.njtsswg * (1.0 + m.tnjtsswg * t0);
+        m.njtsdtemp = m.njtsd * (1.0 + m.tnjtsd * t0);
+        m.njtsswdtemp = m.njtsswd * (1.0 + m.tnjtsswd * t0);
+        m.njtsswgdtemp = m.njtsswgd * (1.0 + m.tnjtsswgd * t0);
+        let t7 = nominal_bandgap / m.vtm * t0;
+        t9 = m.xtss * t7;
+        t1 = dexp(t9);
+        t9 = m.xtsd * t7;
+        t2 = dexp(t9);
+        t9 = m.xtssws * t7;
+        t3 = dexp(t9);
+        t9 = m.xtsswd * t7;
+        t4 = dexp(t9);
+        t9 = m.xtsswgs * t7;
+        t5 = dexp(t9);
+        t9 = m.xtsswgd * t7;
+        let t6 = dexp(t9);
         if m.jtweff < 0.0 {
             m.jtweff = 0.0;
             warnings.push(
                 "TAT width dependence effect is negative. Jtweff is clamped to zero.".to_string(),
             );
         }
-        T11 = sqrt(m.jtweff / p.weffCJ) + 1.0;
-        T10 = p.weffCJ * h.nf;
-        h.SjctTempRevSatCur = T1 * h.Aseff * m.jtss;
-        h.DjctTempRevSatCur = T2 * h.Adeff * m.jtsd;
-        h.SswTempRevSatCur = T3 * h.Pseff * m.jtssws;
-        h.DswTempRevSatCur = T4 * h.Pdeff * m.jtsswd;
-        h.SswgTempRevSatCur = T5 * T10 * T11 * m.jtsswgs;
-        h.DswgTempRevSatCur = T6 * T10 * T11 * m.jtsswgd;
+        let t11 = sqrt(m.jtweff / p.weffCJ) + 1.0;
+        t10 = p.weffCJ * h.nf;
+        h.SjctTempRevSatCur = t1 * h.Aseff * m.jtss;
+        h.DjctTempRevSatCur = t2 * h.Adeff * m.jtsd;
+        h.SswTempRevSatCur = t3 * h.Pseff * m.jtssws;
+        h.DswTempRevSatCur = t4 * h.Pdeff * m.jtsswd;
+        h.SswgTempRevSatCur = t5 * t10 * t11 * m.jtsswgs;
+        h.DswgTempRevSatCur = t6 * t10 * t11 * m.jtsswgd;
         if m.mtrlMod != 0 && m.mtrlCompatMod == 0 {
-            Vtm0eot = KboQ * m.tempeot;
-            Vtmeot = Vtm0eot;
-            vbieot = Vtm0eot * log(p.nsd * p.ndep / (ni * ni));
-            phieot = Vtm0eot * log(p.ndep / ni) + p.phin + 0.4;
+            let eot_thermal_voltage = KBOQ * m.tempeot;
+            let vbieot = eot_thermal_voltage * log(p.nsd * p.ndep / (ni * ni));
+            let phieot = eot_thermal_voltage * log(p.ndep / ni) + p.phin + 0.4;
             if phieot <= 0.0 {
                 warnings.push(format!(
                     "Fatal: phieot = {} is not positive. Please Check Phin and Ndep",
                     c_g(p.phi)
                 ));
                 warnings.push(format!("phieot = {} Ndep = {} ", c_g(p.phin), c_g(p.ndep)));
-                Fatal_Flag = 1;
             }
             tmp2 = h.vfb + phieot;
-            vddeot = f64::from(m.r#type) * m.vddeot;
-            T0 = m.epsrgate * EPS0;
-            Vgs_eff = poly_depletion(vddeot, tmp2, p.ngate, T0, m.coxe, CHARGE)?.0;
-            V0 = vbieot - phieot;
-            lt1 = m.factor1 * p.sqrtXdep0;
-            ltw = lt1;
-            T0 = p.dvt1 * m.leffeot / lt1;
-            Theta0 = short_channel_factor(T0);
-            Delt_vth = p.dvt0 * Theta0 * V0;
-            T0 = p.dvt1w * m.weffeot * m.leffeot / ltw;
-            T5 = short_channel_factor(T0);
-            T2 = p.dvt0w * T5 * V0;
-            TempRatioeot = relative_temperature_change(m.tempeot, m.tnom);
-            T0 = sqrt_one_plus_difference(p.lpe0 / m.leffeot);
-            T1 = p.k1ox * T0 * sqrt(phieot) + (p.kt1 + p.kt1l / m.leffeot) * TempRatioeot;
+            let vddeot = f64::from(m.r#type) * m.vddeot;
+            t0 = m.epsrgate * EPS0;
+            let effective_gate_voltage =
+                poly_depletion(vddeot, tmp2, p.ngate, t0, m.coxe, CHARGE)?.0;
+            let barrier_potential = vbieot - phieot;
+            let lt1 = m.factor1 * p.sqrtXdep0;
+            let ltw = lt1;
+            t0 = p.dvt1 * m.leffeot / lt1;
+            let short_channel_rolloff = short_channel_factor(t0);
+            let threshold_shift = p.dvt0 * short_channel_rolloff * barrier_potential;
+            t0 = p.dvt1w * m.weffeot * m.leffeot / ltw;
+            t5 = short_channel_factor(t0);
+            t2 = p.dvt0w * t5 * barrier_potential;
+            let eot_temperature_change = relative_temperature_change(m.tempeot, m.tnom);
+            t0 = sqrt_one_plus_difference(p.lpe0 / m.leffeot);
+            t1 = p.k1ox * t0 * sqrt(phieot) + (p.kt1 + p.kt1l / m.leffeot) * eot_temperature_change;
             let width_with_offset = m.weffeot + p.w0;
-            Vth_NarrowW = toxe * phieot / width_with_offset;
-            Lpe_Vb = sqrt(1.0 + p.lpeb / m.leffeot);
-            Vth = f64::from(m.r#type) * h.vth0 + (p.k1ox - p.k1) * sqrt(phieot) * Lpe_Vb
-                - Delt_vth
-                - T2
-                + p.k3 * Vth_NarrowW
-                + T1;
+            let narrow_width_threshold = toxe * phieot / width_with_offset;
+            let pocket_body_factor = sqrt(1.0 + p.lpeb / m.leffeot);
+            let mut threshold_voltage = f64::from(m.r#type) * h.vth0
+                + (p.k1ox - p.k1) * sqrt(phieot) * pocket_body_factor
+                - threshold_shift
+                - t2
+                + p.k3 * narrow_width_threshold
+                + t1;
             tmp1 = epssub / p.Xdep0;
             tmp2 = p.nfactor * tmp1;
-            tmp3 = (tmp2 + p.cdsc * Theta0 + p.cit) / m.coxe;
-            if tmp3 >= -0.5 {
-                n = 1.0 + tmp3;
+            tmp3 = (tmp2 + p.cdsc * short_channel_rolloff + p.cit) / m.coxe;
+            let n = if tmp3 >= -0.5 {
+                1.0 + tmp3
             } else {
-                T0 = 1.0 / (3.0 + 8.0 * tmp3);
-                n = (1.0 + 3.0 * tmp3) * T0;
-            }
+                t0 = 1.0 / (3.0 + 8.0 * tmp3);
+                (1.0 + 3.0 * tmp3) * t0
+            };
             if p.dvtp0 > 0.0 {
-                T3 = m.leffeot + p.dvtp0 * 2.0;
-                if m.tempMod < 2 {
-                    T4 = -Vtmeot * (p.dvtp0 * 2.0 / m.leffeot).ln_1p();
-                } else {
-                    T4 = -Vtm0eot * (p.dvtp0 * 2.0 / m.leffeot).ln_1p();
-                }
-                Vth -= n * T4;
+                t4 = -eot_thermal_voltage * (p.dvtp0 * 2.0 / m.leffeot).ln_1p();
+                threshold_voltage -= n * t4;
             }
-            Vgsteff = Vgs_eff - Vth;
-            T3 = f64::from(m.r#type) * h.vth0 - h.vfb - phieot;
-            T4 = T3 + T3;
-            T5 = 2.5 * T3;
-            vtfbphi2eot = 4.0 * T3;
+            let effective_gate_overdrive = effective_gate_voltage - threshold_voltage;
+            t3 = f64::from(m.r#type) * h.vth0 - h.vfb - phieot;
+            let mut vtfbphi2eot = 4.0 * t3;
             if vtfbphi2eot < 0.0 {
                 vtfbphi2eot = 0.0;
             }
-            niter = 0.0;
-            toxpf = toxe;
+            let mut niter = 0_u32;
+            let mut physical_thickness = toxe;
             loop {
-                toxpi = toxpf;
-                tmp2 = 2.0e8 * toxpf;
-                T0 = (Vgsteff + vtfbphi2eot) / tmp2;
-                T1 = 1.0 + exp(m.bdos * 0.7 * log(T0));
-                Tcen = m.ados * 1.9e-9 / T1;
-                toxpf = toxe - epsrox / m.epsrsub * Tcen;
-                niter += 1.0;
-                if !((niter <= 4.0) && (ABS(toxpf - toxpi) > 1e-12)) {
+                let previous_thickness = physical_thickness;
+                tmp2 = 2.0e8 * physical_thickness;
+                t0 = (effective_gate_overdrive + vtfbphi2eot) / tmp2;
+                t1 = 1.0 + exp(m.bdos * 0.7 * log(t0));
+                let centroid_depth = m.ados * 1.9e-9 / t1;
+                physical_thickness = toxe - epsrox / m.epsrsub * centroid_depth;
+                niter += 1;
+                if !((niter <= 4) && (c_abs(physical_thickness - previous_thickness) > 1e-12)) {
                     break;
                 }
             }
-            h.toxp = toxpf;
+            h.toxp = physical_thickness;
             h.coxp = epsrox * EPS0 / h.toxp;
         } else {
             h.toxp = m.toxp;
             h.coxp = m.coxp;
         }
         let mut messages = Vec::new();
-        if check && check_model(m, h, &mut p, Temp, model_name, &mut messages) {
+        if check
+            && check_model(
+                m,
+                h,
+                &mut p,
+                operating_temperature,
+                model_name,
+                &mut messages,
+            )
+        {
             messages.push(format!(
                     "detected during BSIM4.8.3 parameter checking for \n    model {model_name} of device instance {instance_name}\n"
                 ));
@@ -2372,6 +1984,379 @@ pub(super) fn temperature_instance(
         warnings.append(&mut messages);
     }
     Ok(p)
+}
+
+/// The reference short-resistance limit is a separate conductance branch.
+fn body_branch_conductance(resistance: f64, minimum: f64) -> f64 {
+    if resistance < 1.0e-3 {
+        1.0e3
+    } else {
+        minimum + 1.0 / resistance
+    }
+}
+
+fn prepare_body_network(m: &Model, h: &mut Instance, p: &SizeParam) {
+    let lnl = log(p.leff * 1.0e6);
+    let lnw = log(p.weff * 1.0e6);
+    let lnnf = log(h.nf);
+    let bodymode = if !m.rbps0Given || !m.rbpd0Given {
+        BodyTopology::One
+    } else if (!m.rbsbx0Given && !m.rbsby0Given) || (!m.rbdbx0Given && !m.rbdby0Given) {
+        BodyTopology::Three
+    } else {
+        BodyTopology::Five
+    };
+    if h.rbodyMod == 2 {
+        let body_weights = ModelWeights([1., lnl, lnw, lnnf]);
+        if bodymode == BodyTopology::Five {
+            h.rbsb = parallel_resistance(
+                ExpScale::new(body_weights.interpolate([0., m.rbsdbxl, m.rbsdbxw, m.rbsdbxnf]))
+                    .apply(m.rbsbx0),
+                ExpScale::new(body_weights.interpolate([0., m.rbsdbyl, m.rbsdbyw, m.rbsdbynf]))
+                    .apply(m.rbsby0),
+            );
+            h.rbdb = parallel_resistance(
+                ExpScale::new(body_weights.interpolate([0., m.rbsdbxl, m.rbsdbxw, m.rbsdbxnf]))
+                    .apply(m.rbdbx0),
+                ExpScale::new(body_weights.interpolate([0., m.rbsdbyl, m.rbsdbyw, m.rbsdbynf]))
+                    .apply(m.rbdby0),
+            );
+        }
+        if (bodymode == BodyTopology::Three) || (bodymode == BodyTopology::Five) {
+            h.rbps = ExpScale::new(body_weights.interpolate([0., m.rbpsl, m.rbpsw, m.rbpsnf]))
+                .apply(m.rbps0);
+            h.rbpd = ExpScale::new(body_weights.interpolate([0., m.rbpdl, m.rbpdw, m.rbpdnf]))
+                .apply(m.rbpd0);
+        }
+        h.rbpb = parallel_resistance(
+            ExpScale::new(body_weights.interpolate([0., m.rbpbxl, m.rbpbxw, m.rbpbxnf]))
+                .apply(m.rbpbx0),
+            ExpScale::new(body_weights.interpolate([0., m.rbpbyl, m.rbpbyw, m.rbpbynf]))
+                .apply(m.rbpby0),
+        );
+    }
+    if (h.rbodyMod == 1) || ((h.rbodyMod == 2) && (bodymode == BodyTopology::Five)) {
+        h.grbdb = body_branch_conductance(h.rbdb, m.gbmin);
+        h.grbpb = body_branch_conductance(h.rbpb, m.gbmin);
+        h.grbps = body_branch_conductance(h.rbps, m.gbmin);
+        h.grbsb = body_branch_conductance(h.rbsb, m.gbmin);
+        h.grbpd = body_branch_conductance(h.rbpd, m.gbmin);
+    }
+    if (h.rbodyMod == 2) && (bodymode == BodyTopology::Three) {
+        h.grbsb = m.gbmin;
+        h.grbdb = h.grbsb;
+        h.grbpb = body_branch_conductance(h.rbpb, m.gbmin);
+        h.grbps = body_branch_conductance(h.rbps, m.gbmin);
+        h.grbpd = body_branch_conductance(h.rbpd, m.gbmin);
+    }
+    if (h.rbodyMod == 2) && (bodymode == BodyTopology::One) {
+        h.grbsb = m.gbmin;
+        h.grbdb = h.grbsb;
+        h.grbpd = 1.0e3;
+        h.grbps = h.grbpd;
+        h.grbpb = body_branch_conductance(h.rbpb, m.gbmin);
+    }
+}
+
+#[expect(
+    clippy::float_cmp,
+    reason = "single-finger layout selects a distinct reference stress geometry"
+)]
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "the reference velocity stress ratio uses separately rounded numerator and denominator corrections"
+)]
+fn apply_length_of_diffusion(
+    m: &Model,
+    h: &mut Instance,
+    p: &SizeParam,
+    drawn_length: f64,
+    warnings: &mut Vec<String>,
+) {
+    if (h.sa > 0.0) && (h.sb > 0.0) && ((h.nf == 1.0) || ((h.nf > 1.0) && (h.sd > 0.0))) {
+        let mut source_stress_reciprocal = 0.0;
+        let mut drain_stress_reciprocal = 0.0;
+        let kvsat = if m.kvsat < -1.0 {
+            warnings.push(format!(
+                "Warning: KVSAT = {} is too small; -1.0 is used.",
+                c_g(m.kvsat)
+            ));
+            -1.0
+        } else if m.kvsat > 1.0 {
+            warnings.push(format!(
+                "Warning: KVSAT = {} is too big; 1.0 is used.",
+                c_g(m.kvsat)
+            ));
+            1.0
+        } else {
+            m.kvsat
+        };
+        // The reference visits discrete, zero-based finger indices while
+        // the index is below NF, including fractional NF without rounding it.
+        let finger_pitch = h.sd + drawn_length;
+        let half_length = 0.5 * drawn_length;
+        let source_end_distance = h.sa + half_length;
+        let drain_end_distance = h.sb + half_length;
+        for finger in (0_i32..).take_while(|&finger| f64::from(finger) < h.nf) {
+            let offset = f64::from(finger) * finger_pitch;
+            source_stress_reciprocal += 1.0 / h.nf / (source_end_distance + offset);
+            drain_stress_reciprocal += 1.0 / h.nf / (drain_end_distance + offset);
+        }
+        let effective_stress_reciprocal = source_stress_reciprocal + drain_stress_reciprocal;
+        let rho = m.ku0 / p.ku0temp * effective_stress_reciprocal;
+        let mobility_scale = (1.0 + rho) / (1.0 + p.rho_ref);
+        h.u0temp = p.u0temp * mobility_scale;
+        let velocity_scale = (1.0 + kvsat * rho) / (1.0 + kvsat * p.rho_ref);
+        h.vsattemp = p.vsattemp * velocity_scale;
+        let stress_reciprocal_offset = effective_stress_reciprocal - p.inv_od_ref;
+        let dvth0_lod = m.kvth0 / p.kvth0 * stress_reciprocal_offset;
+        let dk2_lod = m.stk2 / pow(p.kvth0, m.lodk2) * stress_reciprocal_offset;
+        let deta0_lod = m.steta0 / pow(p.kvth0, m.lodeta0) * stress_reciprocal_offset;
+        h.vth0 = p.vth0 + dvth0_lod;
+        h.eta0 = p.eta0 + deta0_lod;
+        h.k2 = p.k2 + dk2_lod;
+    } else {
+        h.u0temp = p.u0temp;
+        h.vth0 = p.vth0;
+        h.vsattemp = p.vsattemp;
+        h.eta0 = p.eta0;
+        h.k2 = p.k2;
+    }
+}
+
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "the conditioned WPE integrals feed reference ordered weighted sums and instance corrections"
+)]
+fn apply_well_proximity(
+    m: &Model,
+    h: &mut Instance,
+    p: &SizeParam,
+    drawn_width_per_finger: f64,
+    warnings: &mut Vec<String>,
+) {
+    if m.wpemod != 0.0 {
+        if (!h.scaGiven) && (!h.scbGiven) && (!h.sccGiven) {
+            if (h.scGiven) && (h.sc > 0.0) {
+                h.sca = well_proximity_rational(h.sc, drawn_width_per_finger, m.scref);
+                h.scb = well_proximity_exp(h.sc, drawn_width_per_finger, m.scref, 10., 0.1);
+                h.scc = well_proximity_exp(h.sc, drawn_width_per_finger, m.scref, 20., 0.05);
+            } else {
+                warnings.push(
+                    "Warning: No WPE as none of SCA, SCB, SCC, SC is given and/or SC not positive."
+                        .to_string(),
+                );
+            }
+        }
+        if h.sca < 0.0 {
+            warnings.push(format!(
+                "Warning: SCA = {} is negative. Set to 0.0.",
+                c_g(h.sca)
+            ));
+            h.sca = 0.0;
+        }
+        if h.scb < 0.0 {
+            warnings.push(format!(
+                "Warning: SCB = {} is negative. Set to 0.0.",
+                c_g(h.scb)
+            ));
+            h.scb = 0.0;
+        }
+        if h.scc < 0.0 {
+            warnings.push(format!(
+                "Warning: SCC = {} is negative. Set to 0.0.",
+                c_g(h.scc)
+            ));
+            h.scc = 0.0;
+        }
+        if h.sc < 0.0 {
+            warnings.push(format!(
+                "Warning: SC = {} is negative. Set to 0.0.",
+                c_g(h.sc)
+            ));
+            h.sc = 0.0;
+        }
+        let sceff = h.sca + m.web * h.scb + m.wec * h.scc;
+        h.vth0 += p.kvth0we * sceff;
+        h.k2 += p.k2we * sceff;
+        let mut mobility_scale = 1.0 + p.ku0we * sceff;
+        if mobility_scale <= 0.0 {
+            mobility_scale = 0.0;
+            warnings.push(format!(
+                "Warning: ku0we = {} is negatively too high. Negative mobility! ",
+                c_g(p.ku0we)
+            ));
+        }
+        h.u0temp *= mobility_scale;
+    }
+}
+
+/// Explicit mapping of model coefficients to the corresponding size-bin fields.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the reference bin table is an ordered list of independent field bindings"
+)]
+fn bind_size_bins(m: &Model, p: &mut SizeParam, weights: ModelWeights) {
+    p.cdsc = weights.interpolate([m.cdsc, m.lcdsc, m.wcdsc, m.pcdsc]);
+    p.cdscb = weights.interpolate([m.cdscb, m.lcdscb, m.wcdscb, m.pcdscb]);
+    p.cdscd = weights.interpolate([m.cdscd, m.lcdscd, m.wcdscd, m.pcdscd]);
+    p.cit = weights.interpolate([m.cit, m.lcit, m.wcit, m.pcit]);
+    p.nfactor = weights.interpolate([m.nfactor, m.lnfactor, m.wnfactor, m.pnfactor]);
+    p.tnfactor = weights.interpolate([m.tnfactor, m.ltnfactor, m.wtnfactor, m.ptnfactor]);
+    p.xj = weights.interpolate([m.xj, m.lxj, m.wxj, m.pxj]);
+    p.vsat = weights.interpolate([m.vsat, m.lvsat, m.wvsat, m.pvsat]);
+    p.at = weights.interpolate([m.at, m.lat, m.wat, m.pat]);
+    p.a0 = weights.interpolate([m.a0, m.la0, m.wa0, m.pa0]);
+    p.ags = weights.interpolate([m.ags, m.lags, m.wags, m.pags]);
+    p.a1 = weights.interpolate([m.a1, m.la1, m.wa1, m.pa1]);
+    p.a2 = weights.interpolate([m.a2, m.la2, m.wa2, m.pa2]);
+    p.keta = weights.interpolate([m.keta, m.lketa, m.wketa, m.pketa]);
+    p.ketac = weights.interpolate([m.ketac, m.lketac, m.wketac, m.pketac]);
+    p.nsub = weights.interpolate([m.nsub, m.lnsub, m.wnsub, m.pnsub]);
+    p.ndep = weights.interpolate([m.ndep, m.lndep, m.wndep, m.pndep]);
+    p.nsd = weights.interpolate([m.nsd, m.lnsd, m.wnsd, m.pnsd]);
+    p.phin = weights.interpolate([m.phin, m.lphin, m.wphin, m.pphin]);
+    p.ngate = weights.interpolate([m.ngate, m.lngate, m.wngate, m.pngate]);
+    p.gamma1 = weights.interpolate([m.gamma1, m.lgamma1, m.wgamma1, m.pgamma1]);
+    p.gamma2 = weights.interpolate([m.gamma2, m.lgamma2, m.wgamma2, m.pgamma2]);
+    p.vbx = weights.interpolate([m.vbx, m.lvbx, m.wvbx, m.pvbx]);
+    p.vbm = weights.interpolate([m.vbm, m.lvbm, m.wvbm, m.pvbm]);
+    p.xt = weights.interpolate([m.xt, m.lxt, m.wxt, m.pxt]);
+    p.vfb = weights.interpolate([m.vfb, m.lvfb, m.wvfb, m.pvfb]);
+    p.k1 = weights.interpolate([m.k1, m.lk1, m.wk1, m.pk1]);
+    p.kt1 = weights.interpolate([m.kt1, m.lkt1, m.wkt1, m.pkt1]);
+    p.kt1l = weights.interpolate([m.kt1l, m.lkt1l, m.wkt1l, m.pkt1l]);
+    p.k2 = weights.interpolate([m.k2, m.lk2, m.wk2, m.pk2]);
+    p.kt2 = weights.interpolate([m.kt2, m.lkt2, m.wkt2, m.pkt2]);
+    p.k3 = weights.interpolate([m.k3, m.lk3, m.wk3, m.pk3]);
+    p.k3b = weights.interpolate([m.k3b, m.lk3b, m.wk3b, m.pk3b]);
+    p.w0 = weights.interpolate([m.w0, m.lw0, m.ww0, m.pw0]);
+    p.lpe0 = weights.interpolate([m.lpe0, m.llpe0, m.wlpe0, m.plpe0]);
+    p.lpeb = weights.interpolate([m.lpeb, m.llpeb, m.wlpeb, m.plpeb]);
+    p.dvtp0 = weights.interpolate([m.dvtp0, m.ldvtp0, m.wdvtp0, m.pdvtp0]);
+    p.dvtp1 = weights.interpolate([m.dvtp1, m.ldvtp1, m.wdvtp1, m.pdvtp1]);
+    p.dvtp2 = weights.interpolate([m.dvtp2, m.ldvtp2, m.wdvtp2, m.pdvtp2]);
+    p.dvtp3 = weights.interpolate([m.dvtp3, m.ldvtp3, m.wdvtp3, m.pdvtp3]);
+    p.dvtp4 = weights.interpolate([m.dvtp4, m.ldvtp4, m.wdvtp4, m.pdvtp4]);
+    p.dvtp5 = weights.interpolate([m.dvtp5, m.ldvtp5, m.wdvtp5, m.pdvtp5]);
+    p.dvt0 = weights.interpolate([m.dvt0, m.ldvt0, m.wdvt0, m.pdvt0]);
+    p.dvt1 = weights.interpolate([m.dvt1, m.ldvt1, m.wdvt1, m.pdvt1]);
+    p.dvt2 = weights.interpolate([m.dvt2, m.ldvt2, m.wdvt2, m.pdvt2]);
+    p.dvt0w = weights.interpolate([m.dvt0w, m.ldvt0w, m.wdvt0w, m.pdvt0w]);
+    p.dvt1w = weights.interpolate([m.dvt1w, m.ldvt1w, m.wdvt1w, m.pdvt1w]);
+    p.dvt2w = weights.interpolate([m.dvt2w, m.ldvt2w, m.wdvt2w, m.pdvt2w]);
+    p.drout = weights.interpolate([m.drout, m.ldrout, m.wdrout, m.pdrout]);
+    p.dsub = weights.interpolate([m.dsub, m.ldsub, m.wdsub, m.pdsub]);
+    p.vth0 = weights.interpolate([m.vth0, m.lvth0, m.wvth0, m.pvth0]);
+    p.ua = weights.interpolate([m.ua, m.lua, m.wua, m.pua]);
+    p.ua1 = weights.interpolate([m.ua1, m.lua1, m.wua1, m.pua1]);
+    p.ub = weights.interpolate([m.ub, m.lub, m.wub, m.r#pub]);
+    p.ub1 = weights.interpolate([m.ub1, m.lub1, m.wub1, m.pub1]);
+    p.uc = weights.interpolate([m.uc, m.luc, m.wuc, m.puc]);
+    p.uc1 = weights.interpolate([m.uc1, m.luc1, m.wuc1, m.puc1]);
+    p.ud = weights.interpolate([m.ud, m.lud, m.wud, m.pud]);
+    p.ud1 = weights.interpolate([m.ud1, m.lud1, m.wud1, m.pud1]);
+    p.up = weights.interpolate([m.up, m.lup, m.wup, m.pup]);
+    p.lp = weights.interpolate([m.lp, m.llp, m.wlp, m.plp]);
+    p.eu = weights.interpolate([m.eu, m.leu, m.weu, m.peu]);
+    p.u0 = weights.interpolate([m.u0, m.lu0, m.wu0, m.pu0]);
+    p.ute = weights.interpolate([m.ute, m.lute, m.wute, m.pute]);
+    p.ucs = weights.interpolate([m.ucs, m.lucs, m.wucs, m.pucs]);
+    p.ucste = weights.interpolate([m.ucste, m.lucste, m.wucste, m.pucste]);
+    p.voff = weights.interpolate([m.voff, m.lvoff, m.wvoff, m.pvoff]);
+    p.tvoff = weights.interpolate([m.tvoff, m.ltvoff, m.wtvoff, m.ptvoff]);
+    p.minv = weights.interpolate([m.minv, m.lminv, m.wminv, m.pminv]);
+    p.minvcv = weights.interpolate([m.minvcv, m.lminvcv, m.wminvcv, m.pminvcv]);
+    p.fprout = weights.interpolate([m.fprout, m.lfprout, m.wfprout, m.pfprout]);
+    p.pdits = weights.interpolate([m.pdits, m.lpdits, m.wpdits, m.ppdits]);
+    p.pditsd = weights.interpolate([m.pditsd, m.lpditsd, m.wpditsd, m.ppditsd]);
+    p.delta = weights.interpolate([m.delta, m.ldelta, m.wdelta, m.pdelta]);
+    p.rdsw = weights.interpolate([m.rdsw, m.lrdsw, m.wrdsw, m.prdsw]);
+    p.rdw = weights.interpolate([m.rdw, m.lrdw, m.wrdw, m.prdw]);
+    p.rsw = weights.interpolate([m.rsw, m.lrsw, m.wrsw, m.prsw]);
+    p.prwg = weights.interpolate([m.prwg, m.lprwg, m.wprwg, m.pprwg]);
+    p.prwb = weights.interpolate([m.prwb, m.lprwb, m.wprwb, m.pprwb]);
+    p.prt = weights.interpolate([m.prt, m.lprt, m.wprt, m.pprt]);
+    p.eta0 = weights.interpolate([m.eta0, m.leta0, m.weta0, m.peta0]);
+    p.teta0 = weights.interpolate([m.teta0, m.lteta0, m.wteta0, m.pteta0]);
+    p.tvoffcv = weights.interpolate([m.tvoffcv, m.ltvoffcv, m.wtvoffcv, m.ptvoffcv]);
+    p.etab = weights.interpolate([m.etab, m.letab, m.wetab, m.petab]);
+    p.pclm = weights.interpolate([m.pclm, m.lpclm, m.wpclm, m.ppclm]);
+    p.pdibl1 = weights.interpolate([m.pdibl1, m.lpdibl1, m.wpdibl1, m.ppdibl1]);
+    p.pdibl2 = weights.interpolate([m.pdibl2, m.lpdibl2, m.wpdibl2, m.ppdibl2]);
+    p.pdiblb = weights.interpolate([m.pdiblb, m.lpdiblb, m.wpdiblb, m.ppdiblb]);
+    p.pscbe1 = weights.interpolate([m.pscbe1, m.lpscbe1, m.wpscbe1, m.ppscbe1]);
+    p.pscbe2 = weights.interpolate([m.pscbe2, m.lpscbe2, m.wpscbe2, m.ppscbe2]);
+    p.pvag = weights.interpolate([m.pvag, m.lpvag, m.wpvag, m.ppvag]);
+    p.wr = weights.interpolate([m.wr, m.lwr, m.wwr, m.pwr]);
+    p.dwg = weights.interpolate([m.dwg, m.ldwg, m.wdwg, m.pdwg]);
+    p.dwb = weights.interpolate([m.dwb, m.ldwb, m.wdwb, m.pdwb]);
+    p.b0 = weights.interpolate([m.b0, m.lb0, m.wb0, m.pb0]);
+    p.b1 = weights.interpolate([m.b1, m.lb1, m.wb1, m.pb1]);
+    p.alpha0 = weights.interpolate([m.alpha0, m.lalpha0, m.walpha0, m.palpha0]);
+    p.alpha1 = weights.interpolate([m.alpha1, m.lalpha1, m.walpha1, m.palpha1]);
+    p.beta0 = weights.interpolate([m.beta0, m.lbeta0, m.wbeta0, m.pbeta0]);
+    p.agidl = weights.interpolate([m.agidl, m.lagidl, m.wagidl, m.pagidl]);
+    p.bgidl = weights.interpolate([m.bgidl, m.lbgidl, m.wbgidl, m.pbgidl]);
+    p.cgidl = weights.interpolate([m.cgidl, m.lcgidl, m.wcgidl, m.pcgidl]);
+    p.egidl = weights.interpolate([m.egidl, m.legidl, m.wegidl, m.pegidl]);
+    p.rgidl = weights.interpolate([m.rgidl, m.lrgidl, m.wrgidl, m.prgidl]);
+    p.kgidl = weights.interpolate([m.kgidl, m.lkgidl, m.wkgidl, m.pkgidl]);
+    p.fgidl = weights.interpolate([m.fgidl, m.lfgidl, m.wfgidl, m.pfgidl]);
+    p.agisl = weights.interpolate([m.agisl, m.lagisl, m.wagisl, m.pagisl]);
+    p.bgisl = weights.interpolate([m.bgisl, m.lbgisl, m.wbgisl, m.pbgisl]);
+    p.cgisl = weights.interpolate([m.cgisl, m.lcgisl, m.wcgisl, m.pcgisl]);
+    p.egisl = weights.interpolate([m.egisl, m.legisl, m.wegisl, m.pegisl]);
+    p.rgisl = weights.interpolate([m.rgisl, m.lrgisl, m.wrgisl, m.prgisl]);
+    p.kgisl = weights.interpolate([m.kgisl, m.lkgisl, m.wkgisl, m.pkgisl]);
+    p.fgisl = weights.interpolate([m.fgisl, m.lfgisl, m.wfgisl, m.pfgisl]);
+    p.aigc = weights.interpolate([m.aigc, m.laigc, m.waigc, m.paigc]);
+    p.bigc = weights.interpolate([m.bigc, m.lbigc, m.wbigc, m.pbigc]);
+    p.cigc = weights.interpolate([m.cigc, m.lcigc, m.wcigc, m.pcigc]);
+    p.aigsd = weights.interpolate([m.aigsd, m.laigsd, m.waigsd, m.paigsd]);
+    p.bigsd = weights.interpolate([m.bigsd, m.lbigsd, m.wbigsd, m.pbigsd]);
+    p.cigsd = weights.interpolate([m.cigsd, m.lcigsd, m.wcigsd, m.pcigsd]);
+    p.aigs = weights.interpolate([m.aigs, m.laigs, m.waigs, m.paigs]);
+    p.bigs = weights.interpolate([m.bigs, m.lbigs, m.wbigs, m.pbigs]);
+    p.cigs = weights.interpolate([m.cigs, m.lcigs, m.wcigs, m.pcigs]);
+    p.aigd = weights.interpolate([m.aigd, m.laigd, m.waigd, m.paigd]);
+    p.bigd = weights.interpolate([m.bigd, m.lbigd, m.wbigd, m.pbigd]);
+    p.cigd = weights.interpolate([m.cigd, m.lcigd, m.wcigd, m.pcigd]);
+    p.aigbacc = weights.interpolate([m.aigbacc, m.laigbacc, m.waigbacc, m.paigbacc]);
+    p.bigbacc = weights.interpolate([m.bigbacc, m.lbigbacc, m.wbigbacc, m.pbigbacc]);
+    p.cigbacc = weights.interpolate([m.cigbacc, m.lcigbacc, m.wcigbacc, m.pcigbacc]);
+    p.aigbinv = weights.interpolate([m.aigbinv, m.laigbinv, m.waigbinv, m.paigbinv]);
+    p.bigbinv = weights.interpolate([m.bigbinv, m.lbigbinv, m.wbigbinv, m.pbigbinv]);
+    p.cigbinv = weights.interpolate([m.cigbinv, m.lcigbinv, m.wcigbinv, m.pcigbinv]);
+    p.nigc = weights.interpolate([m.nigc, m.lnigc, m.wnigc, m.pnigc]);
+    p.nigbacc = weights.interpolate([m.nigbacc, m.lnigbacc, m.wnigbacc, m.pnigbacc]);
+    p.nigbinv = weights.interpolate([m.nigbinv, m.lnigbinv, m.wnigbinv, m.pnigbinv]);
+    p.ntox = weights.interpolate([m.ntox, m.lntox, m.wntox, m.pntox]);
+    p.eigbinv = weights.interpolate([m.eigbinv, m.leigbinv, m.weigbinv, m.peigbinv]);
+    p.pigcd = weights.interpolate([m.pigcd, m.lpigcd, m.wpigcd, m.ppigcd]);
+    p.poxedge = weights.interpolate([m.poxedge, m.lpoxedge, m.wpoxedge, m.ppoxedge]);
+    p.xrcrg1 = weights.interpolate([m.xrcrg1, m.lxrcrg1, m.wxrcrg1, m.pxrcrg1]);
+    p.xrcrg2 = weights.interpolate([m.xrcrg2, m.lxrcrg2, m.wxrcrg2, m.pxrcrg2]);
+    p.lambda = weights.interpolate([m.lambda, m.llambda, m.wlambda, m.plambda]);
+    p.vtl = weights.interpolate([m.vtl, m.lvtl, m.wvtl, m.pvtl]);
+    p.xn = weights.interpolate([m.xn, m.lxn, m.wxn, m.pxn]);
+    p.vfbsdoff = weights.interpolate([m.vfbsdoff, m.lvfbsdoff, m.wvfbsdoff, m.pvfbsdoff]);
+    p.tvfbsdoff = weights.interpolate([m.tvfbsdoff, m.ltvfbsdoff, m.wtvfbsdoff, m.ptvfbsdoff]);
+    p.cgsl = weights.interpolate([m.cgsl, m.lcgsl, m.wcgsl, m.pcgsl]);
+    p.cgdl = weights.interpolate([m.cgdl, m.lcgdl, m.wcgdl, m.pcgdl]);
+    p.ckappas = weights.interpolate([m.ckappas, m.lckappas, m.wckappas, m.pckappas]);
+    p.ckappad = weights.interpolate([m.ckappad, m.lckappad, m.wckappad, m.pckappad]);
+    p.cf = weights.interpolate([m.cf, m.lcf, m.wcf, m.pcf]);
+    p.clc = weights.interpolate([m.clc, m.lclc, m.wclc, m.pclc]);
+    p.cle = weights.interpolate([m.cle, m.lcle, m.wcle, m.pcle]);
+    p.vfbcv = weights.interpolate([m.vfbcv, m.lvfbcv, m.wvfbcv, m.pvfbcv]);
+    p.acde = weights.interpolate([m.acde, m.lacde, m.wacde, m.pacde]);
+    p.moin = weights.interpolate([m.moin, m.lmoin, m.wmoin, m.pmoin]);
+    p.noff = weights.interpolate([m.noff, m.lnoff, m.wnoff, m.pnoff]);
+    p.voffcv = weights.interpolate([m.voffcv, m.lvoffcv, m.wvoffcv, m.pvoffcv]);
+    p.kvth0we = weights.interpolate([m.kvth0we, m.lkvth0we, m.wkvth0we, m.pkvth0we]);
+    p.k2we = weights.interpolate([m.k2we, m.lk2we, m.wk2we, m.pk2we]);
+    p.ku0we = weights.interpolate([m.ku0we, m.lku0we, m.wku0we, m.pku0we]);
 }
 
 /// [`temperature_model`] then [`temperature_instance`] for a single
@@ -2487,7 +2472,8 @@ mod tests {
     fn ijth_vjm_inverts_the_limited_diode_current() {
         // With XExpBV = 0 the limit is where Isb * (exp(V/Nvtm) - 1) = Ijth.
         let v = dio_ijth_vjm_eval(0.025, 0.1, 1e-14, 0.0);
-        let current = 1e-14 * ((v / 0.025).exp() - 1.0);
+        let exponential = (v / 0.025).exp();
+        let current = 1e-14 * (exponential - 1.0);
         assert!((current - 0.1).abs() < 1e-12, "{current}");
     }
 
@@ -2504,7 +2490,8 @@ mod tests {
         for temperature in [100., 250., 300.15, 400., 1000.] {
             let actual = thermal_bandgap_difference(nominal, temperature, 1.16, 7.02e-4, 1108.);
             let reverse = thermal_bandgap_difference(temperature, nominal, 1.16, 7.02e-4, 1108.);
-            assert!((actual + reverse).abs() < 8. * f64::EPSILON * actual.abs() + 1e-30);
+            let roundoff = 8. * f64::EPSILON * actual.abs();
+            assert!((actual + reverse).abs() < roundoff + 1e-30);
         }
         assert!(log_temperature_ratio(1e-300, 1e300).is_finite());
         assert!(log_temperature_ratio(1e300, 1e-300).is_finite());
@@ -2553,7 +2540,8 @@ mod tests {
             let nvtm = 0.025;
             let limit = forward_limit(nvtm, ratio, 1., Some(coefficient));
             let z = (limit.voltage / nvtm).exp_m1();
-            let reconstructed = z + coefficient * (z / (1. + z));
+            let correction = coefficient * (z / (1. + z));
+            let reconstructed = z + correction;
             assert!(
                 (reconstructed / ratio - 1.).abs() < 2e-13,
                 "ratio={ratio:e}, breakdown={coefficient:e}"
@@ -2743,9 +2731,10 @@ mod junction_preparation_tests {
         let saturation = if (input.area <= 0.0) && (input.perimeter <= 0.0) {
             0.0
         } else {
-            input.area * input.area_density
-                + input.perimeter * input.sidewall_density
-                + input.width * input.fingers * input.gate_sidewall_density
+            let area_current = input.area * input.area_density;
+            let sidewall_current = input.perimeter * input.sidewall_density;
+            let gate_current = input.width * input.fingers * input.gate_sidewall_density;
+            area_current + sidewall_current + gate_current
         };
         if saturation > 0.0 {
             match input.diode_mode {
@@ -2784,8 +2773,8 @@ mod junction_preparation_tests {
                         ratio = 10.0;
                         result.warning = Some(Warning::ReverseThresholdTooSmall);
                     }
-                    let voltage = -input.breakdown_voltage
-                        - nvtm * log((ratio - 1.0) / input.breakdown_factor);
+                    let correction = nvtm * log((ratio - 1.0) / input.breakdown_factor);
+                    let voltage = -input.breakdown_voltage - correction;
                     let t1 =
                         input.breakdown_factor * exp(-(input.breakdown_voltage + voltage) / nvtm);
                     result.reverse = Some(ReverseLimit {
@@ -2861,6 +2850,11 @@ mod junction_preparation_tests {
                         for ratio in [0.5, 1.0, 10.0, f64::NAN] {
                             for side in [0, 1] {
                                 let density = if side == 0 { 1e-4 } else { 3e-5 };
+                                let area_current = area * density;
+                                let sidewall_current = perimeter * 1e-10;
+                                let gate_current = (if side == 0 { 1e-6 } else { 2e-6 })
+                                    * (if side == 0 { 1.0 } else { 4.0 })
+                                    * 1e-10;
                                 let input = Input {
                                     area,
                                     perimeter,
@@ -2874,11 +2868,7 @@ mod junction_preparation_tests {
                                     breakdown_factor: if side == 0 { 1.5 } else { 0.5 },
                                     forward_threshold: 2e-12,
                                     reverse_threshold: ratio
-                                        * (area * density
-                                            + perimeter * 1e-10
-                                            + (if side == 0 { 1e-6 } else { 2e-6 })
-                                                * (if side == 0 { 1.0 } else { 4.0 })
-                                                * 1e-10),
+                                        * (area_current + sidewall_current + gate_current),
                                     diode_mode: mode,
                                 };
                                 compare_prepared(

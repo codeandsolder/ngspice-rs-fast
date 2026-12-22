@@ -14,6 +14,10 @@ use ngspice_rs::{
 
 #[test]
 #[ignore = "run manually: prepared VDMOS scalar/batch and bind cost"]
+#[expect(
+    clippy::too_many_lines,
+    reason = "scalar and batch timings use the same prepared kernels, biases and checksum"
+)]
 fn prepared_kernel_batch_throughput() {
     let started = Instant::now();
     let model = compile_ngspice(
@@ -66,14 +70,36 @@ fn prepared_kernel_batch_throughput() {
     for tiles in [32_usize, 128, 512, 2048] {
         let bias: Vec<Bias> = (0..tiles)
             .map(|i| {
-                let x = i as f64;
+                let x = ngspice_conformance::arithmetic::exact_integer(i)
+                    .expect("reference integer fits binary64");
                 Bias {
-                    vgs: 2.4 + 5.0 * ((i * 17 % 127) as f64) / 127.0,
-                    vds: 0.1 + 14.0 * ((i * 31 % 131) as f64) / 131.0,
-                    vds_external: 0.2 + 13.0 * ((i * 31 % 131) as f64) / 131.0,
-                    vdiode: -0.2 + 0.8 * ((i * 13 % 97) as f64) / 97.0,
-                    recovery_node: 1e-3 + 1e-4 * ((i * 11 % 19) as f64),
-                    temperature: 290.0 + 0.02 * x,
+                    vgs: 2.4
+                        + 5.0
+                            * (ngspice_conformance::arithmetic::exact_integer(i * 17 % 127)
+                                .expect("reference integer fits binary64"))
+                            / 127.0,
+                    vds: 0.1
+                        + 14.0
+                            * (ngspice_conformance::arithmetic::exact_integer(i * 31 % 131)
+                                .expect("reference integer fits binary64"))
+                            / 131.0,
+                    vds_external: 0.2
+                        + 13.0
+                            * (ngspice_conformance::arithmetic::exact_integer(i * 31 % 131)
+                                .expect("reference integer fits binary64"))
+                            / 131.0,
+                    vdiode: -0.2
+                        + 0.8
+                            * (ngspice_conformance::arithmetic::exact_integer(i * 13 % 97)
+                                .expect("reference integer fits binary64"))
+                            / 97.0,
+                    recovery_node: ngspice_conformance::arithmetic::add_product(
+                        1e-3,
+                        1e-4,
+                        ngspice_conformance::arithmetic::exact_integer(i * 11 % 19)
+                            .expect("reference integer fits binary64"),
+                    ),
+                    temperature: ngspice_conformance::arithmetic::add_product(290.0, 0.02, x),
                 }
             })
             .collect();
@@ -91,14 +117,21 @@ fn prepared_kernel_batch_throughput() {
                 }
                 black_box(&scalar);
             }
-            scalar_ns =
-                scalar_ns.min(start.elapsed().as_secs_f64() * 1e9 / (repeats * tiles) as f64);
+            scalar_ns = scalar_ns.min(
+                start.elapsed().as_secs_f64() * 1e9
+                    / ngspice_conformance::arithmetic::exact_integer(repeats * tiles)
+                        .expect("reference integer fits binary64"),
+            );
             let start = Instant::now();
             for _ in 0..repeats {
                 evaluate_batch(&device, black_box(&bias), black_box(&mut batched)).unwrap();
                 black_box(&batched);
             }
-            batch_ns = batch_ns.min(start.elapsed().as_secs_f64() * 1e9 / (repeats * tiles) as f64);
+            batch_ns = batch_ns.min(
+                start.elapsed().as_secs_f64() * 1e9
+                    / ngspice_conformance::arithmetic::exact_integer(repeats * tiles)
+                        .expect("reference integer fits binary64"),
+            );
         }
         for (index, (a, b)) in scalar.iter().zip(&batched).enumerate() {
             assert_eq!(
@@ -217,8 +250,12 @@ fn prepared_model_circuit_stamping_throughput() {
             circuit.unknown_count(),
             matrix.nnz(),
             dc.report.total_iterations,
-            best * 1e6 / repeats as f64,
-            best * 1e9 / (repeats * instances) as f64
+            best * 1e6
+                / ngspice_conformance::arithmetic::exact_integer(repeats)
+                    .expect("reference integer fits binary64"),
+            best * 1e9
+                / ngspice_conformance::arithmetic::exact_integer(repeats * instances)
+                    .expect("reference integer fits binary64")
         );
         black_box((matrix, rhs, trial));
     }

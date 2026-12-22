@@ -1582,7 +1582,7 @@ mod tests {
         assert_eq!(m.r#type, i32::MIN);
         assert!(m.vth0Given);
         assert_eq!(m.version, "test-version");
-        let cloned = instance.clone();
+        let cloned = instance;
         let h = cloned.bsim4_instance().unwrap();
         assert_eq!(h.instance.dNodePrime, i32::MAX);
         assert_eq!(h.instance.l.to_bits(), payload.to_bits());

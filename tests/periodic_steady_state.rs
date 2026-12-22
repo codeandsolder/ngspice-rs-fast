@@ -1,5 +1,8 @@
 //! Circuit-level periodic shooting regressions, including independent
 //! analytic and long-transient references.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::path::Path;
 
 use ngspice_rs::analysis::{AnalysisContext, AnalysisPlan, Plot, PointSink, RunConfig};
@@ -246,38 +249,6 @@ fn relaxation_and_rf_lc_match_c_transients() {
 /// columns, including the endpoint and the harmonic transform.
 #[test]
 fn phase_zero_observations_replay_the_verified_transient_boundary() {
-    let (mut circuit, plans, context) = prepared(RADIAL, ".pss 150 5m x 128 4 30 1m uic");
-    circuit
-        .set_observations(&["@c1[i]".to_owned(), "@c2[i]".to_owned()])
-        .unwrap();
-    let mut output = Capture::default();
-    plans[0]
-        .run_periodic(&mut circuit, &context, None, &mut output)
-        .unwrap();
-    let time = &output.plots[0];
-    for index in 0..time.point_count() {
-        let x = time.value("v(x)", index).unwrap().re;
-        let y = time.value("v(y)", index).unwrap().re;
-        let ix = time.value("@c1[i]", index).unwrap().re;
-        let iy = time.value("@c2[i]", index).unwrap().re;
-        assert!(
-            (ix + 1e-3 * y).abs() < 5e-6,
-            "i(C1) at {index}: {ix}, y={y}"
-        );
-        assert!(
-            (iy - 1e-3 * x).abs() < 5e-6,
-            "i(C2) at {index}: {iy}, x={x}"
-        );
-    }
-    let last = time.point_count() - 1;
-    for key in ["@c1[i]", "@c2[i]"] {
-        let a = time.value(key, 0).unwrap().re;
-        let b = time.value(key, last).unwrap().re;
-        assert!((a - b).abs() < 1e-10, "{key}: phase boundary {a} vs {b}");
-        let fundamental = output.plots[1].value(key, 1).unwrap().re;
-        assert!((fundamental - 1e-3).abs() < 5e-6, "{key}: {fundamental}");
-    }
-
     #[derive(Default)]
     struct CurrentOnly {
         columns: Vec<usize>,
@@ -300,6 +271,39 @@ fn phase_zero_observations_replay_the_verified_transient_boundary() {
             Ok(())
         }
     }
+
+    let (mut circuit, plans, context) = prepared(RADIAL, ".pss 150 5m x 128 4 30 1m uic");
+    circuit
+        .set_observations(&["@c1[i]".to_owned(), "@c2[i]".to_owned()])
+        .unwrap();
+    let mut output = Capture::default();
+    plans[0]
+        .run_periodic(&mut circuit, &context, None, &mut output)
+        .unwrap();
+    let time = &output.plots[0];
+    for index in 0..time.point_count() {
+        let x = time.value("v(x)", index).unwrap().re;
+        let y = time.value("v(y)", index).unwrap().re;
+        let ix = time.value("@c1[i]", index).unwrap().re;
+        let iy = time.value("@c2[i]", index).unwrap().re;
+        assert!(
+            (oracle_math::add_product(ix, 1e-3, y)).abs() < 5e-6,
+            "i(C1) at {index}: {ix}, y={y}"
+        );
+        assert!(
+            (oracle_math::sub_product(iy, 1e-3, x)).abs() < 5e-6,
+            "i(C2) at {index}: {iy}, x={x}"
+        );
+    }
+    let last = time.point_count() - 1;
+    for key in ["@c1[i]", "@c2[i]"] {
+        let a = time.value(key, 0).unwrap().re;
+        let b = time.value(key, last).unwrap().re;
+        assert!((a - b).abs() < 1e-10, "{key}: phase boundary {a} vs {b}");
+        let fundamental = output.plots[1].value(key, 1).unwrap().re;
+        assert!((fundamental - 1e-3).abs() < 5e-6, "{key}: {fundamental}");
+    }
+
     let (mut circuit, plans, context) = prepared(RADIAL, ".pss 150 5m x 128 0 30 1m uic");
     circuit
         .set_observations(&["@c1[i]".to_owned(), "@c2[i]".to_owned()])

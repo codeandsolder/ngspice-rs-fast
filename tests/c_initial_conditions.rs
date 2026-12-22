@@ -12,6 +12,9 @@
 //! `xtask::compare::TRAN`): two correct trap/Gear solutions of one circuit can
 //! legitimately differ by about the accuracy ngspice itself targets. The decks
 //! use `tmax = tau/100` so linear resampling adds far less than that.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_conformance::ngspice::Scratch;
 use ngspice_conformance::process::{ProcessLimits, run};
 use ngspice_rs::analysis::{AnalysisContext, Plot, RawFile, RunConfig};
@@ -26,11 +29,11 @@ fn at(plot: &Plot, name: &str, t: f64) -> f64 {
     let column = plot.column(name).unwrap_or_else(|| panic!("no {name}"));
     let upper = time.partition_point(|v| v.re < t).min(time.len() - 1);
     let lower = upper.saturating_sub(1);
-    if upper == lower || time[upper].re == t {
+    if upper == lower || oracle_math::equal(time[upper].re, t) {
         return column[upper].re;
     }
     let f = (t - time[lower].re) / (time[upper].re - time[lower].re);
-    (1. - f) * column[lower].re + f * column[upper].re
+    oracle_math::product_add(1. - f, column[lower].re, f * column[upper].re)
 }
 
 fn run_c(tag: &str, deck: &str) -> Plot {
@@ -79,14 +82,19 @@ fn compare(tag: &str, deck: &str, first: f64, grid: f64, stop: f64, vectors: &[&
     let c = run_c(tag, deck);
     let times = rust.column("time").unwrap();
     assert!((times[times.len() - 1].re - stop).abs() <= 1e-9 * stop);
-    let count = ((stop - first) / grid).round() as usize;
+    let count = oracle_math::grid_count(((stop - first) / grid).round())
+        .expect("reference grid count is representable");
     let mut worst: f64 = 0.;
     for name in vectors {
         let floor = if name.starts_with('i') { 1e-12 } else { 1e-6 };
         for k in 0..=count {
-            let t = first + k as f64 * grid;
+            let t = oracle_math::add_product(
+                first,
+                oracle_math::exact_integer(k).expect("reference integer fits binary64"),
+                grid,
+            );
             let (ours, theirs) = (at(&rust, name, t), at(&c, name, t));
-            let bound = 1e-3 * theirs.abs() + floor;
+            let bound = oracle_math::product_add(1e-3, theirs.abs(), floor);
             worst = worst.max((ours - theirs).abs() / bound);
             assert!(
                 (ours - theirs).abs() <= bound,

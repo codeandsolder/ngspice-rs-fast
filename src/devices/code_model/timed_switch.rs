@@ -835,39 +835,44 @@ mod tests {
     }
 
     fn waveform(name: &str) -> Vec<(Real, Real)> {
-        if let Some(width) = name.strip_prefix('w') {
-            let end = (1000. + width.parse::<Real>().unwrap()) * 1e-9;
-            vec![
-                (0., 0.),
-                (1e-6, 0.),
-                (1.01e-6, 5.),
-                (end, 5.),
-                (end + 10e-9, 0.),
-                (6e-6, 0.),
-            ]
-        } else if name == "reverse" {
-            vec![
-                (0., 5.),
-                (1e-6, 5.),
-                (1.01e-6, 0.),
-                (1.35e-6, 0.),
-                (1.36e-6, 5.),
-                (6e-6, 5.),
-            ]
-        } else {
-            vec![
-                (0., 0.),
-                (1e-6, 0.),
-                (1.01e-6, 5.),
-                (1.2e-6, 5.),
-                (1.21e-6, 0.),
-                (3e-6, 0.),
-                (3.01e-6, 5.),
-                (4e-6, 5.),
-                (4.01e-6, 0.),
-                (6e-6, 0.),
-            ]
-        }
+        name.strip_prefix('w').map_or_else(
+            || {
+                if name == "reverse" {
+                    vec![
+                        (0., 5.),
+                        (1e-6, 5.),
+                        (1.01e-6, 0.),
+                        (1.35e-6, 0.),
+                        (1.36e-6, 5.),
+                        (6e-6, 5.),
+                    ]
+                } else {
+                    vec![
+                        (0., 0.),
+                        (1e-6, 0.),
+                        (1.01e-6, 5.),
+                        (1.2e-6, 5.),
+                        (1.21e-6, 0.),
+                        (3e-6, 0.),
+                        (3.01e-6, 5.),
+                        (4e-6, 5.),
+                        (4.01e-6, 0.),
+                        (6e-6, 0.),
+                    ]
+                }
+            },
+            |width| {
+                let end = (1000. + width.parse::<Real>().unwrap()) * 1e-9;
+                vec![
+                    (0., 0.),
+                    (1e-6, 0.),
+                    (1.01e-6, 5.),
+                    (end, 5.),
+                    (end + 10e-9, 0.),
+                    (6e-6, 0.),
+                ]
+            },
+        )
     }
 
     fn trace_point(
@@ -882,7 +887,10 @@ mod tests {
                 return Err(invalid("invalid waveform segment"));
             };
             let end = sample.min(*t1);
-            while state.time < end {
+            loop {
+                if state.time >= end {
+                    break;
+                }
                 let mut time = end.min(state.time + max_step);
                 if let Some(boundary) = state.next_boundary(material)? {
                     time = time.min(boundary);
@@ -900,9 +908,12 @@ mod tests {
                         _ => break candidate,
                     }
                 };
+                if next.time.partial_cmp(&state.time) != Some(std::cmp::Ordering::Greater) {
+                    return Err(invalid("trace sample did not advance"));
+                }
                 state = next;
             }
-            if state.time == sample {
+            if state.time.partial_cmp(&sample) == Some(std::cmp::Ordering::Equal) {
                 break;
             }
         }
@@ -943,8 +954,9 @@ mod tests {
             let points = waveform(name);
             for max_step in [Real::INFINITY, 13e-9, 1e-9, 0.25e-9] {
                 let actual = trace_point(material, &points, time, max_step)?;
+                let relative = expected.abs() * 0.002;
                 assert!(
-                    (actual - expected).abs() <= expected.abs() * 0.002 + 1e-12,
+                    (actual - expected).abs() <= relative + 1e-12,
                     "{name} at {time:e}, step {max_step:e}: {actual:e} vs {expected:e}"
                 );
             }

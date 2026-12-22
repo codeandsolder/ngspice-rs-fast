@@ -41,11 +41,9 @@ fn row_zero_is_the_only_unknown_not_an_implicit_ground() {
 
 #[test]
 fn empty_matrix_has_no_invented_ground_vertex() {
-    assert!(
-        SparseMatrix::new(0, 0)
-            .coupled_components()
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        SparseMatrix::new(0, 0).coupled_components().unwrap(),
+        [] as [usize; 0]
     );
 }
 
@@ -141,7 +139,7 @@ fn mixed_bound_and_overflow_couplings_match_independent_dense_traversal() {
         let mut plain = SparseMatrix::new(n, n);
         let mut dense = vec![vec![0.; n]; n];
         for step in 0..(2 * n) {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
             let r = ((seed >> 32) as usize) % n;
             let c = ((seed >> 48) as usize) % n;
             let value = f64::from(((seed >> 16) % 15) as u8) - 7.;

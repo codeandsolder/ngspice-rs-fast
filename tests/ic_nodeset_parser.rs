@@ -107,8 +107,14 @@ fn hints_inside_subcircuit_bodies_are_retained_for_expansion() {
             netlist.subcircuits[0].initial_conditions.len() + netlist.subcircuits[0].nodesets.len(),
             1
         );
-        assert!(netlist.initial_conditions.is_empty());
-        assert!(netlist.nodesets.is_empty());
+        assert_eq!(
+            netlist.initial_conditions,
+            [] as [ngspice_rs::netlist::ast::NodeHintCard; 0]
+        );
+        assert_eq!(
+            netlist.nodesets,
+            [] as [ngspice_rs::netlist::ast::NodeHintCard; 0]
+        );
     }
 }
 

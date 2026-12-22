@@ -1,4 +1,7 @@
 //! Bounded deterministic performance workloads. See docs/port/PERFORMANCE.md.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::time::Duration;
 
 #[path = "performance_workloads/decks.rs"]
@@ -104,6 +107,10 @@ fn parameter_ensemble() {
 /// numerical factorization, not triplet growth or sink overhead.
 #[test]
 #[ignore = "opt-in independent complex factorization crossover"]
+#[expect(
+    clippy::too_many_lines,
+    reason = "serial and parallel factorization timings use the same matrices, warmups and checksums"
+)]
 fn independent_complex_factor_crossover() {
     use std::hint::black_box;
     use std::sync::Arc;
@@ -129,7 +136,16 @@ fn independent_complex_factor_crossover() {
         let mut c = SparseMatrix::bound(Arc::clone(&pattern)).unwrap();
         for row in 0..size {
             g.add(row, row, 3.).unwrap();
-            c.add(row, row, 0.01 + (row % 7) as f64 * 0.001).unwrap();
+            c.add(
+                row,
+                row,
+                oracle_math::add_product(
+                    0.01,
+                    oracle_math::exact_integer(row % 7).expect("reference integer fits binary64"),
+                    0.001,
+                ),
+            )
+            .unwrap();
             if row + 1 < size {
                 g.add(row, row + 1, -0.25).unwrap();
                 g.add(row + 1, row, -0.25).unwrap();
@@ -142,7 +158,14 @@ fn independent_complex_factor_crossover() {
                         &pattern,
                         &g,
                         &c,
-                        0.01 + (i as f64 + 1.).powi(2) * 0.03125,
+                        oracle_math::add_product(
+                            0.01,
+                            (oracle_math::exact_integer(i)
+                                .expect("reference integer fits binary64")
+                                + 1.)
+                                .powi(2),
+                            0.03125,
+                        ),
                     )
                     .unwrap()
                     .unwrap()
@@ -169,7 +192,16 @@ fn independent_complex_factor_crossover() {
             let packed_elapsed = start.elapsed();
             assert_eq!(scalar.len(), packed.len());
             let rhs: Vec<_> = (0..size)
-                .map(|i| Complex::new(1. + i as f64 * 0.01, -0.1))
+                .map(|i| {
+                    Complex::new(
+                        oracle_math::add_product(
+                            1.,
+                            oracle_math::exact_integer(i).expect("reference integer fits binary64"),
+                            0.01,
+                        ),
+                        -0.1,
+                    )
+                })
                 .collect();
             let mut worst = 0.0_f64;
             for (reference, candidate) in scalar.iter().zip(&packed) {
@@ -208,6 +240,10 @@ fn independent_complex_factor_crossover() {
 /// than the one-dimensional ladder crossover above.
 #[test]
 #[ignore = "opt-in independent complex mesh factorization crossover"]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the mesh benchmark compares the same sparse systems across cold, reused and parallel paths"
+)]
 fn independent_complex_mesh_crossover() {
     use std::hint::black_box;
     use std::sync::Arc;
@@ -235,8 +271,23 @@ fn independent_complex_mesh_crossover() {
         let mut g = SparseMatrix::bound(Arc::clone(&pattern)).unwrap();
         let mut c = SparseMatrix::bound(Arc::clone(&pattern)).unwrap();
         for node in 0..size {
-            g.add(node, node, 4. + (node % 5) as f64 * 0.125).unwrap();
-            c.add(node, node, (node % 13 + 1) as f64 * 0.001).unwrap();
+            g.add(
+                node,
+                node,
+                oracle_math::add_product(
+                    4.,
+                    oracle_math::exact_integer(node % 5).expect("reference integer fits binary64"),
+                    0.125,
+                ),
+            )
+            .unwrap();
+            c.add(
+                node,
+                node,
+                oracle_math::exact_integer(node % 13 + 1).expect("reference integer fits binary64")
+                    * 0.001,
+            )
+            .unwrap();
             for next in [
                 (node + side < size).then_some(node + side),
                 (node % side + 1 < side).then_some(node + 1),
@@ -256,7 +307,14 @@ fn independent_complex_mesh_crossover() {
                         &pattern,
                         &g,
                         &c,
-                        0.01 + (i as f64 + 1.).powi(2) * 0.03125,
+                        oracle_math::add_product(
+                            0.01,
+                            (oracle_math::exact_integer(i)
+                                .expect("reference integer fits binary64")
+                                + 1.)
+                                .powi(2),
+                            0.03125,
+                        ),
                     )
                     .unwrap()
                     .unwrap()
@@ -267,10 +325,10 @@ fn independent_complex_mesh_crossover() {
             let scalar: Vec<_> = matrices
                 .iter()
                 .map(|matrix| {
-                    let factor = match previous.as_ref() {
-                        Some(old) => matrix.factorize_reusing(old).unwrap(),
-                        None => matrix.factorize().unwrap(),
-                    };
+                    let factor = previous.as_ref().map_or_else(
+                        || matrix.factorize().unwrap(),
+                        |old| matrix.factorize_reusing(old).unwrap(),
+                    );
                     previous = Some(factor.clone());
                     black_box(factor)
                 })
@@ -286,7 +344,16 @@ fn independent_complex_mesh_crossover() {
             let packed_elapsed = start.elapsed();
             assert_eq!(scalar.len(), packed.len());
             let rhs: Vec<_> = (0..size)
-                .map(|i| Complex::new(1. + i as f64 * 0.001, -0.1))
+                .map(|i| {
+                    Complex::new(
+                        oracle_math::add_product(
+                            1.,
+                            oracle_math::exact_integer(i).expect("reference integer fits binary64"),
+                            0.001,
+                        ),
+                        -0.1,
+                    )
+                })
                 .collect();
             let mut worst = 0.0_f64;
             for (reference, candidate) in scalar.iter().zip(&packed) {

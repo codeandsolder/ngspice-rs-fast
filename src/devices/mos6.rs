@@ -623,12 +623,13 @@ mod tests {
     }
 
     fn operating(gamma: Real) -> Operating<Params> {
+        let body_shift = gamma * 0.7f64.sqrt();
         Operating {
             vt: 0.025_864,
             beta: 2e-4,
             vbi: 0.4,
             phi: 0.7,
-            vto: 0.4 + gamma * 0.7f64.sqrt(),
+            vto: 0.4 + body_shift,
             gamma,
             oxide: 0.,
             drain: junction(),
@@ -652,22 +653,30 @@ mod tests {
         let model = level(1.);
         let op = operating(0.5);
         // vbs = 0: von = vbi + gamma sqrt(phi) - sigma vds.
-        let von = |vds: Real| 0.4 + 0.5 * (0.7_f64).sqrt() - 0.02 * vds;
+        let threshold = |vds: Real| {
+            let body_shift = 0.5 * (0.7_f64).sqrt();
+            let drain_shift = 0.02 * vds;
+            0.4 + body_shift - drain_shift
+        };
         // Cutoff.
         let off = model.drain_current(&op, 0.5, 1., 0.);
         assert_eq!([off.cdrain, off.gm, off.gds, off.gmbs], [0.; 4]);
         assert_eq!(off.vdsat, 0.);
         // Saturation: KC W/L vgon^NC (1 + lambda vds).
-        let vgon: Real = 2. - von(3.);
+        let vgon: Real = 2. - threshold(3.);
         let sat = model.drain_current(&op, 2., 3., 0.);
         let idsat = 2e-4 * vgon.powf(1.3);
-        assert!((sat.cdrain - idsat * (1. + 0.03 * 3.)).abs() <= 1e-15 * idsat);
-        assert!((sat.vdsat - 1.6 * vgon.powf(0.8)).abs() <= 1e-14);
+        let drain_modulation = 0.03 * 3.;
+        let expected_current = idsat * (1. + drain_modulation);
+        let expected_saturation = 1.6 * vgon.powf(0.8);
+        assert!((sat.cdrain - expected_current).abs() <= 1e-15 * idsat);
+        assert!((sat.vdsat - expected_saturation).abs() <= 1e-14);
         // Linear: the saturation current times (2 - x) x, x = vds / vdsat.
-        let vgon: Real = 2. - von(0.3);
+        let vgon: Real = 2. - threshold(0.3);
         let lin = model.drain_current(&op, 2., 0.3, 0.);
         let x = 0.3 / (1.6 * vgon.powf(0.8));
-        let expected = 2e-4 * vgon.powf(1.3) * (1. + 0.03 * 0.3) * (2. - x) * x;
+        let drain_modulation = 0.03 * 0.3;
+        let expected = 2e-4 * vgon.powf(1.3) * (1. + drain_modulation) * (2. - x) * x;
         assert!((lin.cdrain - expected).abs() <= 1e-15 * expected);
         // Continuity at vds = vdsat.
         let at = model.drain_current(&op, 2., 1.5, 0.);
@@ -708,8 +717,9 @@ mod tests {
                     ("gds", gds, d.gds),
                     ("gmbs", gmbs, d.gmbs),
                 ] {
+                    let relative = 1e-6 * d.cdrain.abs();
                     assert!(
-                        (numeric - analytic).abs() <= 1e-6 * d.cdrain.abs() + 1e-12,
+                        (numeric - analytic).abs() <= relative + 1e-12,
                         "{name} at ({vgs}, {vds}, {vbs}), gamma {gamma}: \
                          {numeric:e} vs {analytic:e}"
                     );
@@ -726,7 +736,8 @@ mod tests {
         let mut op = operating(0.);
         op.vbi = -0.6;
         let d = model.drain_current(&op, 1., 2., 0.);
-        assert!((d.von - (0.6 - 0.02 * 2.)).abs() < 1e-15);
+        let drain_shift = 0.02 * 2.;
+        assert!((d.von - (0.6 - drain_shift)).abs() < 1e-15);
         assert!(d.cdrain > 0.);
     }
 }

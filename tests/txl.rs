@@ -10,6 +10,9 @@
 //! `m10_txl3_tran`; the assertions here state that agreement, including the
 //! two-branch-current naming C's rawfile uses (`i(y1)` twice) and C's
 //! `CKTmaxStep = 0.9*taul` clamp.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_rs::analysis::{AnalysisContext, AnalysisInput, Plot, RunConfig};
 use ngspice_rs::devices::Circuit;
 use ngspice_rs::netlist::Parser;
@@ -72,7 +75,7 @@ fn txl(c: &Circuit) -> &dyn ngspice_rs::devices::traits::Device {
 }
 fn close(a: f64, b: f64, relative: f64, absolute: f64) {
     assert!(
-        (a - b).abs() <= relative * b.abs() + absolute,
+        (a - b).abs() <= oracle_math::product_add(relative, b.abs(), absolute),
         "{a:e} != {b:e}"
     );
 }
@@ -241,7 +244,7 @@ fn the_high_resistance_fallback_expands_to_the_c_ladder() {
     match c.devices()[1].resistor_metadata() {
         Some(meta) => close(
             c.devices()[1]
-                .resistor_effective(meta.supplied, &Default::default())
+                .resistor_effective(meta.supplied, &ngspice_rs::devices::ModelContext::default())
                 .unwrap(),
             100.0,
             1e-12,
@@ -314,14 +317,14 @@ fn the_pade_dc_stamp_matches_the_reference_binary() {
     // `len=` was written (measured on the reference binary).
     assert_eq!(
         txl(&c)
-            .observation_parameter("length", &Default::default())
+            .observation_parameter("length", &ngspice_rs::devices::ModelContext::default())
             .unwrap(),
         Some(0.0)
     );
     let mut c = circuit(&PADE.replace("ym\n", "ym len=2\n")).unwrap();
     assert_eq!(
         txl(&c)
-            .observation_parameter("length", &Default::default())
+            .observation_parameter("length", &ngspice_rs::devices::ModelContext::default())
             .unwrap(),
         Some(2.0)
     );
@@ -506,12 +509,17 @@ fn fallback_rc_first_moment_matches_the_analytic_ladder() {
         if a >= 1e-9 - 1e-18 {
             let fa = 1. - value(&plot, "v(2)", i - 1) / dc_gain;
             let fb = 1. - value(&plot, "v(2)", i) / dc_gain;
-            area += (b - a) * 0.5 * (fa + fb);
+            area += oracle_math::product((b - a) * 0.5, fa + fb);
         }
     }
     // 0.01 ns max step resolves the ~0.75 ns RC moment; the bound includes
     // trapezoidal quadrature and companion discretization, not C fitting.
-    close(area, (9.8 / 1.3) * 1e-10 + 0.05e-9, 1e-3, 1e-15);
+    close(
+        area,
+        oracle_math::product_add(9.8 / 1.3, 1e-10, 0.05e-9),
+        1e-3,
+        1e-15,
+    );
     close(
         value(&plot, "v(2)", plot.point_count() - 1),
         dc_gain,
@@ -632,7 +640,7 @@ fn the_registry_reports_a_bounded_y() {
         entry.support,
         ngspice_rs::devices::registry::DeviceSupport::Bounded
     ));
-    assert!(!entry.description.is_empty());
+    assert_ne!(entry.description, "");
 }
 
 #[test]
@@ -661,8 +669,12 @@ fn txl_fallback_and_native_plans_have_exact_distinct_resource_costs() {
         let parsed = deck(body).unwrap();
         let models = ModelResolver::new(&parsed.models).unwrap();
         let mut c = Circuit::with_elaboration_limits(limits);
-        c.add_instances(&parsed.devices, &models, &Default::default())
-            .unwrap();
+        c.add_instances(
+            &parsed.devices,
+            &models,
+            &ngspice_rs::devices::ModelContext::default(),
+        )
+        .unwrap();
         c.finalize().unwrap();
         assert_eq!(c.device_count(), limits.devices);
         assert_eq!(c.nodes().len() - 1, limits.nodes);
@@ -683,7 +695,11 @@ fn txl_fallback_and_native_plans_have_exact_distinct_resource_costs() {
         for limit in too_small {
             let mut c = Circuit::with_elaboration_limits(limit);
             let error = c
-                .add_instances(&parsed.devices, &models, &Default::default())
+                .add_instances(
+                    &parsed.devices,
+                    &models,
+                    &ngspice_rs::devices::ModelContext::default(),
+                )
                 .unwrap_err();
             assert!(
                 error.to_string().contains("elaboration resource limit"),
@@ -698,7 +714,11 @@ fn txl_fallback_and_native_plans_have_exact_distinct_resource_costs() {
                 ..limits
             });
             let error = c
-                .add_instances(&parsed.devices, &models, &Default::default())
+                .add_instances(
+                    &parsed.devices,
+                    &models,
+                    &ngspice_rs::devices::ModelContext::default(),
+                )
                 .unwrap_err();
             assert!(
                 error.to_string().contains("8 state slots exceed 7"),

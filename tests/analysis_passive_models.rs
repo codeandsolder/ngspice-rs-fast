@@ -1,4 +1,7 @@
 //! Production analysis temperatures and literal/model-backed equivalence.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_rs::analysis::{AnalysisContext, AnalysisInput, Plot};
 use ngspice_rs::devices::{Circuit, IndependentSource, Waveform};
 use ngspice_rs::netlist::Parser;
@@ -27,7 +30,8 @@ fn run(
 }
 fn close(got: f64, want: f64, relative: f64, absolute: f64) {
     assert!(
-        got.is_finite() && (got - want).abs() <= relative * want.abs() + absolute,
+        got.is_finite()
+            && (got - want).abs() <= oracle_math::product_add(relative, want.abs(), absolute),
         "{got} != {want}"
     );
 }
@@ -98,9 +102,10 @@ fn repeated_analysis_contexts_adjust_without_cached_or_cumulative_temperature() 
         AnalysisContext::default(),
     ] {
         let dt = context.temperature - context.nominal_temperature;
-        let r = 1000.0 * (1.0 + 0.01 * dt + 0.0001 * dt * dt);
-        let c = 1e-6 * (1.0 + 0.002 * dt);
-        let l = 1e-3 * (1.0 + 0.004 * dt);
+        let r = 1000.0
+            * (oracle_math::add_product(oracle_math::add_product(1.0, 0.01, dt), 0.0001 * dt, dt));
+        let c = 1e-6 * (oracle_math::add_product(1.0, 0.002, dt));
+        let l = 1e-3 * (oracle_math::add_product(1.0, 0.004, dt));
         let literal = format!(
             "v1 in 0 1 ac 1\nr1 in out {r:.17e}\nc1 out 0 {c:.17e}\nl1 out mid {l:.17e}\nr2 mid 0 1k"
         );

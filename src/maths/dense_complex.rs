@@ -650,7 +650,7 @@ mod tests {
             let vectorized = a.mul(&b);
             match (scalar, vectorized) {
                 (Ok(reference), Ok(actual)) => {
-                    assert_eq!(bits(reference.data()), bits(actual.data()), "product n={n}")
+                    assert_eq!(bits(reference.data()), bits(actual.data()), "product n={n}");
                 }
                 (Err(expected), Err(actual)) => assert!(
                     actual.to_string().contains(&expected),

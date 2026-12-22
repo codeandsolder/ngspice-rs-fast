@@ -13,11 +13,11 @@ use ngspice_rs::netlist::source::parse_deck_text;
 const COUNT: usize = 2048;
 
 fn deck(level: u8) -> Netlist {
-    let mut text = format!("shared model setup\n.model shared nmos level={level} vto=0.6\n");
-    if level == 54 {
-        text =
-            "shared model setup\n.model shared nmos level=54 vth0=0.6 vtho=0.5 toxe=1e-8\n".into();
-    }
+    let mut text = if level == 54 {
+        "shared model setup\n.model shared nmos level=54 vth0=0.6 vtho=0.5 toxe=1e-8\n".into()
+    } else {
+        format!("shared model setup\n.model shared nmos level={level} vto=0.6\n")
+    };
     for i in 0..COUNT {
         writeln!(text, "m{i} d g 0 0 shared l=1u w=10u").unwrap();
     }

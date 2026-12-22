@@ -157,7 +157,7 @@ fn remaining_syntax_gaps_and_source_failures_keep_distinct_exits() {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        assert!(output.stdout.is_empty());
+        assert_eq!(output.stdout, [] as [u8; 0]);
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -166,7 +166,7 @@ fn remaining_syntax_gaps_and_source_failures_keep_distinct_exits() {
 fn missing_file_keeps_exit_status_two() {
     let output = run("does-not-exist");
     assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
 }
 
 fn run_text(name: &str, text: &str) -> std::process::Output {

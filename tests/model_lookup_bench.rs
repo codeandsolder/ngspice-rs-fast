@@ -82,7 +82,10 @@ fn benchmark(workload: Workload) {
             .resolve(black_box(&devices[group]))
             .unwrap()
             .unwrap();
-        assert!(std::ptr::eq(selected.card(), &cards[group * BINS]));
+        assert!(std::ptr::eq(
+            selected.card(),
+            &raw const cards[group * BINS]
+        ));
         black_box(selected);
     }
     println!("{QUERIES} lookups, {:.6} s", start.elapsed().as_secs_f64());

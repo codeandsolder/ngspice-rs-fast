@@ -399,7 +399,8 @@ mod tests {
     #[test]
     fn critical_voltage_retains_finite_logarithm_of_extreme_ratios() {
         let minimum = Real::from_bits(1);
-        let expected = VT * (VT.ln() + 1074. * std::f64::consts::LN_2 - ROOT2.ln());
+        let minimum_log_magnitude = 1074. * std::f64::consts::LN_2;
+        let expected = VT * (VT.ln() + minimum_log_magnitude - ROOT2.ln());
         assert!((critical_voltage(VT, minimum) - expected).abs() < 8. * Real::EPSILON * expected);
         let expected = minimum * (minimum.ln() - Real::MAX.ln() - ROOT2.ln());
         assert_eq!(
@@ -411,7 +412,8 @@ mod tests {
     #[test]
     fn pnjlim_follows_devsup() {
         let vcrit = critical_voltage(VT, 1e-14);
-        assert!((vcrit - VT * (VT / (ROOT2 * 1e-14)).ln()).abs() < 1e-15);
+        let expected = VT * (VT / (ROOT2 * 1e-14)).ln();
+        assert!((vcrit - expected).abs() < 1e-15);
         // Small steps and steps below vcrit pass unchanged.
         assert_eq!(
             pnjlim(0.6, 0.59, VT, vcrit),
@@ -431,14 +433,17 @@ mod tests {
         let step = pnjlim(5., 0.6, VT, vcrit);
         let arg: Real = (5. - 0.6) / VT;
         assert!(step.limited);
-        assert!((step.value - (0.6 + VT * (2. + (arg - 2.).ln()))).abs() < 1e-15);
+        let delta = VT * (2. + (arg - 2.).ln());
+        assert!((step.value - (0.6 + delta)).abs() < 1e-15);
         // From a non-positive voltage: vt ln(vnew / vt).
         let step = pnjlim(5., -1., VT, vcrit);
-        assert!((step.value - VT * (5. / VT).ln()).abs() < 1e-15);
+        let expected = VT * (5. / VT).ln();
+        assert!((step.value - expected).abs() < 1e-15);
         // Downward step above vcrit (arg <= 0).
         let step = pnjlim(0.9, 2., VT, vcrit);
         let arg: Real = (0.9 - 2.) / VT;
-        assert!((step.value - (2. - VT * (2. + (2. - arg).ln()))).abs() < 1e-15);
+        let delta = VT * (2. + (2. - arg).ln());
+        assert!((step.value - (2. - delta)).abs() < 1e-15);
         // Gillespie's negative limits.
         assert_eq!(
             pnjlim(-10., 0.5, VT, vcrit),
@@ -500,9 +505,10 @@ mod tests {
         assert_eq!(fetlim(0., above, vto).to_bits(), 3.0_f64.to_bits());
 
         assert_eq!(fetlim(-5., vto, vto), 0.5);
+        let threshold_distance = 2. * (vto.next_down() - vto).abs();
         assert_eq!(
             fetlim(-5., vto.next_down(), vto),
-            vto.next_down() - (2. * (vto.next_down() - vto).abs() + 2.)
+            vto.next_down() - (threshold_distance + 2.)
         );
         for old in [vto - 2., vto, vto + 3.5, vto + 9.] {
             assert_eq!(fetlim(old, old, vto).to_bits(), old.to_bits());

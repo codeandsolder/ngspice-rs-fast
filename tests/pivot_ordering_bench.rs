@@ -8,7 +8,7 @@ use ngspice_rs::maths::{FactorWork, Pattern, PivotTolerances, SparseLu, SparseMa
 type Stamp = (usize, usize, f64);
 
 fn next_index(seed: &mut u64, n: usize) -> usize {
-    *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+    *seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
     (*seed >> 32) as usize % n
 }
 

@@ -498,8 +498,7 @@ mod tests {
                     .collect::<Vec<_>>();
                 let got = axis
                     .sample_window(from, to)
-                    .map(|w| w.raw_samples().collect::<Vec<_>>())
-                    .unwrap_or_default();
+                    .map_or_default(|w| w.raw_samples().collect::<Vec<_>>());
                 assert_eq!(got, expected);
             }
         }

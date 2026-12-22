@@ -51,12 +51,392 @@ pub(in crate::devices::bsim4) struct PhysicalPoint<S> {
     pub(in crate::devices::bsim4) nqs_history: Option<[S; 2]>,
 }
 
+#[derive(Clone, Copy)]
+struct PhysicalNodes {
+    drain: i32,
+    gate: i32,
+    source: i32,
+    body: i32,
+    drain_external: i32,
+    gate_external: i32,
+    source_external: i32,
+    body_external: i32,
+    gate_middle: i32,
+    drain_body: i32,
+    source_body: i32,
+}
+
+impl PhysicalNodes {
+    const fn new(here: &Instance) -> Self {
+        let body = here.bNodePrime;
+        Self {
+            drain: here.dNodePrime,
+            gate: here.gNodePrime,
+            source: here.sNodePrime,
+            body,
+            drain_external: here.dNode,
+            gate_external: here.gNodeExt,
+            source_external: here.sNode,
+            body_external: here.bNode,
+            gate_middle: here.gNodeMid,
+            drain_body: if here.rbodyMod == 0 {
+                body
+            } else {
+                here.dbNode
+            },
+            source_body: if here.rbodyMod == 0 {
+                body
+            } else {
+                here.sbNode
+            },
+        }
+    }
+
+    const fn oriented(self, mode: i32) -> (i32, i32) {
+        if mode > 0 {
+            (self.drain, self.source)
+        } else {
+            (self.source, self.drain)
+        }
+    }
+}
+
+struct PhysicalBias<S> {
+    drain: S,
+    gate: S,
+    body: S,
+    external_drain: S,
+    external_source: S,
+}
+
+type BranchCurrents<S> = Vec<([i32; 2], S, Real)>;
+
+/// Intrinsic storage and its optional independent charge-deficit equation.
+struct ChannelStorage<S> {
+    gate: S,
+    bulk: S,
+    drain: S,
+    deficit: S,
+    nqs_history: Option<[S; 2]>,
+}
+
+/// Terminal charges after attaching physical overlap and junction charge.
+struct TerminalStorage<S> {
+    gate: S,
+    bulk: S,
+    drain: S,
+    middle: S,
+    source: S,
+    junctions: [S; 2],
+    deficit: S,
+    nqs_history: Option<[S; 2]>,
+}
+
+struct PhysicalAssembly<'a, S, F> {
+    model: &'a Model,
+    here: &'a Instance,
+    size: &'a SizeParam,
+    nodes: PhysicalNodes,
+    bias: PhysicalBias<S>,
+    voltage: &'a F,
+}
+
+impl<S: Constitutive, F: Fn(i32) -> S> PhysicalAssembly<'_, S, F> {
+    fn drop(&self, a: i32, b: i32) -> S {
+        (self.voltage)(a).add(&(self.voltage)(b).scale(-1.))
+    }
+
+    fn constant(&self, value: Real) -> S {
+        self.bias.drain.constant(value)
+    }
+
+    fn currents(
+        &self,
+        leakage: leakage::Leakage<S>,
+        [ibs, ibd]: [S; 2],
+        [drain_conductance, source_conductance]: [S; 2],
+        gate_conductance: &S,
+    ) -> BranchCurrents<S> {
+        let PhysicalNodes {
+            drain: d,
+            gate: g,
+            source: s,
+            body: b,
+            drain_external: de,
+            gate_external: ge,
+            source_external: se,
+            body_external: be,
+            gate_middle: gm,
+            drain_body: db,
+            source_body: sb,
+        } = self.nodes;
+        let here = self.here;
+        let (fd, fs) = self.nodes.oriented(here.mode);
+        let current_scale = here.mult_i * here.m;
+        let mut currents: BranchCurrents<S> = [
+            ([fd, fs], leakage.channel),
+            ([fd, b], leakage.substrate),
+            ([d, b], leakage.gidl),
+            ([s, b], leakage.gisl),
+            ([g, fs], leakage.igcs),
+            ([g, fd], leakage.igcd),
+            ([g, s], leakage.igs),
+            ([g, d], leakage.igd),
+            ([g, b], leakage.igb),
+            ([sb, s], ibs),
+            ([db, d], ibd),
+        ]
+        .into_iter()
+        .map(|(rows, law)| (rows, law, current_scale))
+        .collect();
+        let mut resistor = |a, b, conductance: S| {
+            if a != b {
+                currents.push((
+                    [a, b],
+                    self.drop(a, b).multiply(&conductance),
+                    current_scale,
+                ));
+            }
+        };
+        if self.model.rdsMod == 0 {
+            resistor(de, d, self.constant(here.drainConductance));
+            resistor(se, s, self.constant(here.sourceConductance));
+        } else {
+            resistor(de, d, drain_conductance);
+            resistor(se, s, source_conductance);
+        }
+        match here.rgateMod {
+            1 => resistor(ge, g, self.constant(here.grgeltd)),
+            2 => resistor(ge, g, gate_conductance.clone()),
+            3 => {
+                resistor(ge, gm, self.constant(here.grgeltd));
+                resistor(gm, g, gate_conductance.clone());
+            }
+            _ => {}
+        }
+        if here.rbodyMod != 0 {
+            for (a, b, conductance) in [
+                (db, b, here.grbpd),
+                (sb, b, here.grbps),
+                (b, be, here.grbpb),
+                (db, be, here.grbdb),
+                (sb, be, here.grbsb),
+            ] {
+                resistor(a, b, self.constant(conductance));
+            }
+        }
+        currents
+    }
+
+    fn channel_storage(
+        &self,
+        intrinsic: charge::IntrinsicCharges<S>,
+        gate_conductance: S,
+        currents: &mut BranchCurrents<S>,
+    ) -> SpiceResult<ChannelStorage<S>> {
+        let here = self.here;
+        let model = self.model;
+        let mut gate = intrinsic.qgate;
+        let mut bulk = intrinsic.qbulk;
+        let deficit = if here.trnqsMod != 0 {
+            (self.voltage)(here.qNode)
+        } else {
+            self.constant(0.)
+        };
+        let mut nqs_history = None;
+        let drain = if here.trnqsMod != 0 {
+            let qcheq = gate.clone().add(&bulk).scale(-1.);
+            let qdump = deficit.clone().scale(NQS_SCALE);
+            let oxide = oxide_area(model, self.size, here);
+            let fraction = local_drain_fraction(model.xpart, oxide, &qcheq, intrinsic.qdrn)?;
+            let relaxation = if model.xpart < 0. {
+                self.constant(0.)
+            } else {
+                gate_conductance.divide_constant(oxide)?.multiply(&qdump)
+            };
+            let local_drain = relaxation.clone().multiply(&fraction);
+            let local_source = relaxation.clone().add(&local_drain.clone().scale(-1.));
+            let (fd, fs) = self.nodes.oriented(here.mode);
+            let terminal_scale = here.mult_q * here.m;
+            currents.extend([
+                ([fd, self.nodes.gate], local_drain, terminal_scale),
+                ([fs, self.nodes.gate], local_source, terminal_scale),
+                ([here.qNode, node::GROUND], relaxation, here.m),
+            ]);
+            nqs_history = Some([qcheq, qdump]);
+            // Intrinsic channel charge is represented by the augmented equation,
+            // not by an additional quasi-static terminal capacitance.
+            gate = self.constant(0.);
+            bulk = self.constant(0.);
+            self.constant(0.)
+        } else if here.mode > 0 {
+            intrinsic.qdrn
+        } else {
+            gate.clone().add(&bulk).add(&intrinsic.qdrn).scale(-1.)
+        };
+        Ok(ChannelStorage {
+            gate,
+            bulk,
+            drain,
+            deficit,
+            nqs_history,
+        })
+    }
+
+    fn terminal_storage(
+        &self,
+        intrinsic: ChannelStorage<S>,
+        [qbs, qbd]: [S; 2],
+    ) -> SpiceResult<TerminalStorage<S>> {
+        let ChannelStorage {
+            mut gate,
+            mut bulk,
+            mut drain,
+            deficit,
+            nqs_history,
+        } = intrinsic;
+        let here = self.here;
+        let size = self.size;
+        let nodes = self.nodes;
+        let overlap_gate = if here.rgateMod == 3 {
+            nodes.gate_middle
+        } else {
+            nodes.gate
+        };
+        let ov = |v: S, base, extra, kappa| -> SpiceResult<S> {
+            if self.model.capMod == 0 {
+                Ok(v.scale(base * here.nf))
+            } else {
+                Ok(overlap(v, base, extra, kappa)?.1.scale(here.nf))
+            }
+        };
+        let qgd = ov(
+            self.drop(overlap_gate, nodes.drain),
+            size.cgdo,
+            size.weffCV * size.cgdl,
+            size.ckappad,
+        )?;
+        let qgs = ov(
+            self.drop(overlap_gate, nodes.source),
+            size.cgso,
+            size.weffCV * size.cgsl,
+            size.ckappas,
+        )?;
+        let qgb = self.drop(overlap_gate, nodes.body).scale(size.cgbo);
+        let overlap_charge = qgd.clone().add(&qgs).add(&qgb);
+        let middle = if here.rgateMod == 3 {
+            overlap_charge
+        } else {
+            gate = gate.add(&overlap_charge);
+            self.constant(0.)
+        };
+        bulk = bulk.add(&qgb.scale(-1.));
+        drain = drain.add(&qgd.scale(-1.)).add(&qbd.clone().scale(-1.));
+        if here.rbodyMod == 0 {
+            bulk = bulk.add(&qbs).add(&qbd);
+        }
+        let mut source = gate.clone().add(&bulk).add(&drain).add(&middle).scale(-1.);
+        if here.rbodyMod != 0 {
+            source = source
+                .add(&qbs.clone().scale(-1.))
+                .add(&qbd.clone().scale(-1.));
+        }
+        Ok(TerminalStorage {
+            gate,
+            bulk,
+            drain,
+            middle,
+            source,
+            junctions: [qbs, qbd],
+            deficit,
+            nqs_history,
+        })
+    }
+
+    fn point(
+        &self,
+        storage: TerminalStorage<S>,
+        currents: BranchCurrents<S>,
+    ) -> SpiceResult<PhysicalPoint<S>> {
+        let TerminalStorage {
+            gate,
+            bulk,
+            drain,
+            middle,
+            source,
+            junctions: [qbs, qbd],
+            deficit,
+            nqs_history,
+        } = storage;
+        let here = self.here;
+        let nodes = self.nodes;
+        let bias = &self.bias;
+        let auxiliary = vec![
+            (state::VDS, bias.drain.primal()),
+            (state::VGS, bias.gate.primal()),
+            (state::VBS, bias.body.primal()),
+            (state::VBD, self.drop(nodes.body, nodes.drain).primal()),
+            (
+                state::VGES,
+                self.drop(nodes.gate_external, nodes.source).primal(),
+            ),
+            (
+                state::VGMS,
+                self.drop(nodes.gate_middle, nodes.source).primal(),
+            ),
+            (
+                state::VDBS,
+                self.drop(nodes.drain_body, nodes.source).primal(),
+            ),
+            (
+                state::VDBD,
+                self.drop(nodes.drain_body, nodes.drain).primal(),
+            ),
+            (
+                state::VSBS,
+                self.drop(nodes.source_body, nodes.source).primal(),
+            ),
+            (state::VSES, bias.external_source.primal()),
+            (state::VDES, bias.external_drain.primal()),
+            (state::QDEF, deficit.primal()),
+            (state::QS, source.primal()),
+        ];
+        let mut point = PhysicalPoint {
+            currents,
+            charges: Vec::new(),
+            auxiliary,
+            nqs_history,
+        };
+        if here.rbodyMod == 0 {
+            point
+                .auxiliary
+                .extend([(state::QBS, qbs.primal()), (state::QBD, qbd.primal())]);
+        }
+        // One incidence declaration for both storage binding and evaluation.
+        for (slot, rows) in charge_layout(here) {
+            let law = match slot {
+                state::QB => bulk.clone(),
+                state::QG => gate.clone(),
+                state::QD => drain.clone(),
+                state::QGMID => middle.clone(),
+                state::QBS => qbs.clone(),
+                state::QBD => qbd.clone(),
+                state::QSTATE => {
+                    let [qeq, qdump] = point.nqs_history.as_ref().ok_or_else(|| {
+                        crate::primitives::SpiceError::circuit("missing BSIM4 NQS history")
+                    })?;
+                    qdump.clone().add(&qeq.clone().scale(-1.))
+                }
+                _ => unreachable!("BSIM4 physical charge layout"),
+            };
+            point.charges.push((slot, rows, law));
+        }
+        Ok(point)
+    }
+}
+
 /// Evaluate at polarity-normalized voltages relative to source prime.
 /// The caller maps aliases and applies current and charge multiplicities.
-#[expect(
-    clippy::too_many_lines,
-    reason = "keeps the physical current and charge incidence audit contiguous, including shared prime-node orientation and independent histories"
-)]
 pub(in crate::devices::bsim4) fn evaluate<S: Constitutive>(
     model: &Model,
     here: &mut Instance,
@@ -65,38 +445,31 @@ pub(in crate::devices::bsim4) fn evaluate<S: Constitutive>(
     gmin: Real,
     voltage: impl Fn(i32) -> S,
 ) -> SpiceResult<PhysicalPoint<S>> {
-    let d = here.dNodePrime;
-    let g = here.gNodePrime;
-    let s = here.sNodePrime;
-    let b = here.bNodePrime;
-    let de = here.dNode;
-    let ge = here.gNodeExt;
-    let se = here.sNode;
-    let be = here.bNode;
-    let gm = here.gNodeMid;
-    let db = if here.rbodyMod == 0 { b } else { here.dbNode };
-    let sb = if here.rbodyMod == 0 { b } else { here.sbNode };
+    let nodes = PhysicalNodes::new(here);
     let drop = |a, b| voltage(a).add(&voltage(b).scale(-1.));
-    let vd = drop(d, s);
-    let vg = drop(g, s);
-    let vb = drop(b, s);
-    let external_drain = drop(de, s);
-    let external_source = drop(se, s);
-    let junction_bias = junction::JunctionBias {
-        source: drop(sb, s),
-        drain: drop(db, d),
+    let bias = PhysicalBias {
+        drain: drop(nodes.drain, nodes.source),
+        gate: drop(nodes.gate, nodes.source),
+        body: drop(nodes.body, nodes.source),
+        external_drain: drop(nodes.drain_external, nodes.source),
+        external_source: drop(nodes.source_external, nodes.source),
     };
-    let [ibs, ibd] = parameters
-        .junctions
-        .current_constitutive(here, gmin, &junction_bias)?;
+    let junction_bias = junction::JunctionBias {
+        source: drop(nodes.source_body, nodes.source),
+        drain: drop(nodes.drain_body, nodes.drain),
+    };
+    let junction_currents =
+        parameters
+            .junctions
+            .current_constitutive(here, gmin, &junction_bias)?;
     let electro = channel::electrostatics_constitutive(
         model,
         here,
         size,
         &parameters.electrostatics,
-        vb.clone(),
-        vg.clone(),
-        vd.clone(),
+        bias.body.clone(),
+        bias.gate.clone(),
+        bias.drain.clone(),
     )?;
     let transport = channel::transport_constitutive(
         model,
@@ -104,201 +477,42 @@ pub(in crate::devices::bsim4) fn evaluate<S: Constitutive>(
         size,
         &parameters.transport,
         [
-            vb.clone(),
-            vg.clone(),
-            vd.clone(),
-            external_drain.clone(),
-            external_source.clone(),
+            bias.body.clone(),
+            bias.gate.clone(),
+            bias.drain.clone(),
+            bias.external_drain.clone(),
+            bias.external_source.clone(),
         ],
         &electro,
     )?;
-    let currents = leakage::evaluate_constitutive(
+    let leakage = leakage::evaluate_constitutive(
         model,
         here,
         size,
-        [vb.clone(), vg.clone(), vd.clone()],
+        [bias.body.clone(), bias.gate.clone(), bias.drain.clone()],
         &electro,
         &transport,
     )?;
     let intrinsic = charge::intrinsic_constitutive(model, here, size, true, &electro, &transport)?;
-    let [qbs, qbd] = parameters
-        .junctions
-        .charge_constitutive(here, &junction_bias, |_, _| {})?;
-    let (fd, fs) = if here.mode > 0 { (d, s) } else { (s, d) };
-    let current_scale = here.mult_i * here.m;
-    let mut currents: Vec<_> = [
-        ([fd, fs], currents.channel),
-        ([fd, b], currents.substrate),
-        ([d, b], currents.gidl),
-        ([s, b], currents.gisl),
-        ([g, fs], currents.igcs),
-        ([g, fd], currents.igcd),
-        ([g, s], currents.igs),
-        ([g, d], currents.igd),
-        ([g, b], currents.igb),
-        ([sb, s], ibs),
-        ([db, d], ibd),
-    ]
-    .into_iter()
-    .map(|(rows, law)| (rows, law, current_scale))
-    .collect();
-    let mut resistor = |a, b, conductance: S| {
-        if a != b {
-            currents.push(([a, b], drop(a, b).multiply(&conductance), current_scale));
-        }
+    let junction_charges =
+        parameters
+            .junctions
+            .charge_constitutive(here, &junction_bias, |_, _| {})?;
+    let assembly = PhysicalAssembly {
+        model,
+        here,
+        size,
+        nodes,
+        bias,
+        voltage: &voltage,
     };
-    let constant = |value| vd.constant(value);
-    if model.rdsMod == 0 {
-        resistor(de, d, constant(here.drainConductance));
-        resistor(se, s, constant(here.sourceConductance));
-    } else {
-        resistor(de, d, transport.drain_conductance);
-        resistor(se, s, transport.source_conductance);
-    }
-    match here.rgateMod {
-        1 => resistor(ge, g, constant(here.grgeltd)),
-        2 => resistor(ge, g, transport.gate_conductance.clone()),
-        3 => {
-            resistor(ge, gm, constant(here.grgeltd));
-            resistor(gm, g, transport.gate_conductance.clone());
-        }
-        _ => {}
-    }
-    if here.rbodyMod != 0 {
-        for (a, b, conductance) in [
-            (db, b, here.grbpd),
-            (sb, b, here.grbps),
-            (b, be, here.grbpb),
-            (db, be, here.grbdb),
-            (sb, be, here.grbsb),
-        ] {
-            resistor(a, b, constant(conductance));
-        }
-    }
-
-    // Intrinsic charges are oriented by the channel, whereas overlap
-    // and junction charges are attached to the physical terminal sides.
-    let mut qg = intrinsic.qgate;
-    let mut qb = intrinsic.qbulk;
-    let qdef = if here.trnqsMod != 0 {
-        voltage(here.qNode)
-    } else {
-        constant(0.)
-    };
-    let mut nqs_history = None;
-    let mut qd = if here.trnqsMod != 0 {
-        let qcheq = qg.clone().add(&qb).scale(-1.);
-        let qdump = qdef.clone().scale(NQS_SCALE);
-        let oxide = oxide_area(model, size, here);
-        let fraction = local_drain_fraction(model.xpart, oxide, &qcheq, intrinsic.qdrn)?;
-        let relaxation = if model.xpart < 0. {
-            constant(0.)
-        } else {
-            transport
-                .gate_conductance
-                .divide_constant(oxide)?
-                .multiply(&qdump)
-        };
-        let local_drain = relaxation.clone().multiply(&fraction);
-        let local_source = relaxation.clone().add(&local_drain.clone().scale(-1.));
-        let terminal_scale = here.mult_q * here.m;
-        currents.extend([
-            ([fd, g], local_drain, terminal_scale),
-            ([fs, g], local_source, terminal_scale),
-            ([here.qNode, node::GROUND], relaxation, here.m),
-        ]);
-        nqs_history = Some([qcheq, qdump]);
-        // Intrinsic channel charge is represented by the augmented equation,
-        // not by an additional quasi-static terminal capacitance.
-        qg = constant(0.);
-        qb = constant(0.);
-        constant(0.)
-    } else if here.mode > 0 {
-        intrinsic.qdrn
-    } else {
-        qg.clone().add(&qb).add(&intrinsic.qdrn).scale(-1.)
-    };
-    let overlap_gate = if here.rgateMod == 3 { gm } else { g };
-    let ov = |v: S, base, extra, kappa| -> SpiceResult<S> {
-        if model.capMod == 0 {
-            Ok(v.scale(base * here.nf))
-        } else {
-            Ok(overlap(v, base, extra, kappa)?.1.scale(here.nf))
-        }
-    };
-    let qgd = ov(
-        drop(overlap_gate, d),
-        size.cgdo,
-        size.weffCV * size.cgdl,
-        size.ckappad,
-    )?;
-    let qgs = ov(
-        drop(overlap_gate, s),
-        size.cgso,
-        size.weffCV * size.cgsl,
-        size.ckappas,
-    )?;
-    let qgb = drop(overlap_gate, b).scale(size.cgbo);
-    let overlap_charge = qgd.clone().add(&qgs).add(&qgb);
-    let qmid = if here.rgateMod == 3 {
-        overlap_charge
-    } else {
-        qg = qg.add(&overlap_charge);
-        constant(0.)
-    };
-    qb = qb.add(&qgb.scale(-1.));
-    qd = qd.add(&qgd.scale(-1.)).add(&qbd.clone().scale(-1.));
-    if here.rbodyMod == 0 {
-        qb = qb.add(&qbs).add(&qbd);
-    }
-    let mut qs = qg.clone().add(&qb).add(&qd).add(&qmid).scale(-1.);
-    if here.rbodyMod != 0 {
-        qs = qs.add(&qbs.clone().scale(-1.)).add(&qbd.clone().scale(-1.));
-    }
-    let auxiliary = vec![
-        (state::VDS, vd.primal()),
-        (state::VGS, vg.primal()),
-        (state::VBS, vb.primal()),
-        (state::VBD, drop(b, d).primal()),
-        (state::VGES, drop(ge, s).primal()),
-        (state::VGMS, drop(gm, s).primal()),
-        (state::VDBS, drop(db, s).primal()),
-        (state::VDBD, drop(db, d).primal()),
-        (state::VSBS, drop(sb, s).primal()),
-        (state::VSES, external_source.primal()),
-        (state::VDES, external_drain.primal()),
-        (state::QDEF, qdef.primal()),
-        (state::QS, qs.primal()),
-    ];
-    let mut point = PhysicalPoint {
-        currents,
-        charges: Vec::new(),
-        auxiliary,
-        nqs_history,
-    };
-    if here.rbodyMod == 0 {
-        point
-            .auxiliary
-            .extend([(state::QBS, qbs.primal()), (state::QBD, qbd.primal())]);
-    }
-    // One incidence declaration for both storage binding and evaluation.
-    for (slot, rows) in charge_layout(here) {
-        let law = match slot {
-            state::QB => qb.clone(),
-            state::QG => qg.clone(),
-            state::QD => qd.clone(),
-            state::QGMID => qmid.clone(),
-            state::QBS => qbs.clone(),
-            state::QBD => qbd.clone(),
-            state::QSTATE => {
-                let [qeq, qdump] = point.nqs_history.as_ref().ok_or_else(|| {
-                    crate::primitives::SpiceError::circuit("missing BSIM4 NQS history")
-                })?;
-                qdump.clone().add(&qeq.clone().scale(-1.))
-            }
-            _ => unreachable!("BSIM4 physical charge layout"),
-        };
-        point.charges.push((slot, rows, law));
-    }
-    Ok(point)
+    let mut currents = assembly.currents(
+        leakage,
+        junction_currents,
+        [transport.drain_conductance, transport.source_conductance],
+        &transport.gate_conductance,
+    );
+    let channel = assembly.channel_storage(intrinsic, transport.gate_conductance, &mut currents)?;
+    let storage = assembly.terminal_storage(channel, junction_charges)?;
+    assembly.point(storage, currents)
 }

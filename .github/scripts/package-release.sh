@@ -32,6 +32,7 @@ cp "$target_dir/$target/release/$binary" "$scratch/$name/"
 for file in README.md COPYING NOTICE AUTHORS LICENSE-ECL-2.0; do
     cp "$root/$file" "$scratch/$name/"
 done
+(cd "$root" && bash "$root/.github/scripts/collect-release-notices.sh" ngspice-rs "$target" "$scratch/$name/dependency-notices")
 case "$extension" in
     tar.gz)
         tar -czf "$archive" -C "$scratch" "$name"

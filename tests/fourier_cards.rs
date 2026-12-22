@@ -254,13 +254,19 @@ fn four_is_a_post_processing_card_and_not_an_analysis() {
     let parsed = parse(".print four v(out)\n.tran 1u 1m\n").expect("parses");
     assert_eq!(parsed.output.prints.len(), 1);
     assert_eq!(parsed.output.prints[0].analysis, AnalysisKind::Fourier);
-    assert!(parsed.fourier.is_empty());
+    assert_eq!(
+        parsed.fourier,
+        [] as [ngspice_rs::netlist::ast::FourierCard; 0]
+    );
 }
 
 #[test]
 fn a_body_local_four_card_is_retained_until_expansion() {
     let parsed = parse(".subckt s a b\nr1 a b 1k\n.four 1k v(a)\n.ends\n").unwrap();
-    assert!(parsed.fourier.is_empty());
+    assert_eq!(
+        parsed.fourier,
+        [] as [ngspice_rs::netlist::ast::FourierCard; 0]
+    );
     assert_eq!(parsed.netlist.subcircuits[0].fourier.len(), 1);
     let written = write_netlist(&parsed.netlist).unwrap();
     let reparsed = Parser::new()

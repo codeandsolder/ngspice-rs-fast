@@ -213,7 +213,9 @@ mod tests {
             let kt = BOLTZMANN * t;
             let gap = 1.16 - (7.02e-4 * t * t) / (t + 1108.);
             let arg = -gap / (kt + kt) + 1.115_087_7 / (BOLTZMANN * (REFTEMP + REFTEMP));
-            -2. * vt * (1.5 * (t / REFTEMP).ln() + CHARGE * arg)
+            let temperature_log = 1.5 * (t / REFTEMP).ln();
+            let energy_shift = CHARGE * arg;
+            -2. * vt * (temperature_log + energy_shift)
         };
         let mut rounded_differently = false;
         for tnom in [255.15, 300.15, 335.15] {
@@ -222,7 +224,8 @@ mod tests {
                 let actual = SiliconTemperature::new(temp);
                 for pot in [0.6, 0.77, 1.2] {
                     let pbo = (pot - reference_shift(tnom)) / (tnom / REFTEMP);
-                    let potential = (temp / REFTEMP) * pbo + reference_shift(temp);
+                    let scaled_potential = (temp / REFTEMP) * pbo;
+                    let potential = scaled_potential + reference_shift(temp);
                     let gmaold = (pot - pbo) / pbo;
                     let gmanew = (potential - pbo) / pbo;
                     let correction = actual.potential.junction(&nominal.potential, pot);
@@ -232,8 +235,12 @@ mod tests {
                         potential.to_bits()
                     );
                     for m in [0., 0.33, 0.5, 0.999] {
-                        let nominal_denom = 1. + m * (4e-4 * (tnom - REFTEMP) - gmaold);
-                        let actual_factor = 1. + m * (4e-4 * (temp - REFTEMP) - gmanew);
+                        let nominal_shift = 4e-4 * (tnom - REFTEMP);
+                        let actual_shift = 4e-4 * (temp - REFTEMP);
+                        let nominal_correction = m * (nominal_shift - gmaold);
+                        let actual_correction = m * (actual_shift - gmanew);
+                        let nominal_denom = 1. + nominal_correction;
+                        let actual_factor = 1. + actual_correction;
                         let factors = correction.factors(m);
                         assert_eq!(factors[0].to_bits(), (1. / nominal_denom).to_bits());
                         assert_eq!(factors[1].to_bits(), actual_factor.to_bits());

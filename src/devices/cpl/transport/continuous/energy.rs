@@ -153,7 +153,7 @@ mod tests {
     fn strict_scattering_dissipation_bounds_compression_energy() {
         let rows = vec![vec![(0, 0.3), (1, 0.4)], vec![(0, 0.4), (1, -0.3)]];
         let factor = scattering_energy_factor(&rows);
-        assert!(factor >= 0.25 && factor < 0.626);
+        assert!((0.25..0.626).contains(&factor));
         for input in [[1., 1.], [-1., 2.], [0.25, -0.8]] {
             let incoming = input.iter().map(|&x| x * x).sum::<Real>();
             let scattered = rows
@@ -179,7 +179,7 @@ mod tests {
             })
             .collect();
         let factor = scattering_energy_factor(&dense);
-        assert!(factor >= 0.99 * 0.99 && factor < 1.);
+        assert!((0.99 * 0.99..1.).contains(&factor));
         assert_eq!(scattering_energy_factor(&[vec![(0, 1.)]]), 1.);
         assert_eq!(
             scattering_energy_factor(&[vec![(0, 1.), (1, 1.)], vec![]]),

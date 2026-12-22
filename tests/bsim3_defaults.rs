@@ -1,4 +1,7 @@
 //! Offline BSIM3 model-default behavior. Simulation and geometry checks remain pending.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::path::Path;
 
 use model_compact_intrinsic::bsim3v33::ModelDefaults;
@@ -14,8 +17,8 @@ fn model(card: &str, family: &str) -> ModelDefaults {
         .parse_deck(&parse_deck_text(Path::new("defaults.cir"), &text))
         .unwrap();
     let resolver = ModelResolver::new(&netlist.models).unwrap();
-    let resolved = resolver.resolve(&netlist.devices[0]).unwrap().unwrap();
-    bsim3::model_parameters(&resolved)
+    let model_binding = resolver.resolve(&netlist.devices[0]).unwrap().unwrap();
+    bsim3::model_parameters(&model_binding)
         .unwrap()
         .model_defaults(&ModelContext::new(27., 27.))
         .unwrap()
@@ -28,8 +31,8 @@ fn numbered(card: &str, family: &str, temperature: f64, nominal: f64) -> ModelDe
         .parse_deck(&parse_deck_text(Path::new("defaults.cir"), &text))
         .unwrap();
     let resolver = ModelResolver::new(&netlist.models).unwrap();
-    let resolved = resolver.resolve(&netlist.devices[0]).unwrap().unwrap();
-    bsim3::model_parameters(&resolved)
+    let model_binding = resolver.resolve(&netlist.devices[0]).unwrap().unwrap();
+    bsim3::model_parameters(&model_binding)
         .unwrap()
         .model_defaults(&ModelContext::new(temperature, nominal))
         .unwrap()
@@ -37,7 +40,7 @@ fn numbered(card: &str, family: &str, temperature: f64, nominal: f64) -> ModelDe
 
 fn close(actual: f64, expected: f64) {
     assert!(
-        (actual - expected).abs() <= expected.abs() * 1e-15 + 1e-300,
+        (actual - expected).abs() <= oracle_math::product_add(expected.abs(), 1e-15, 1e-300),
         "{actual:e} != {expected:e}"
     );
 }
@@ -90,7 +93,10 @@ fn literal_defaults_are_applied_but_given_bits_stay_honest() {
     // Flags have no C given bit (`IF_FLAG` writes the value directly), so the
     // given query is numeric-only by design; polarity carries the selector.
     assert_eq!(nmos.version, "3.3.0");
-    assert!(nmos.warnings.is_empty());
+    assert_eq!(
+        nmos.warnings,
+        [] as [model_compact_intrinsic::bsim3v33::ModelWarning; 0]
+    );
 }
 
 #[test]
@@ -168,12 +174,18 @@ fn oxide_capacitance_and_overlap_defaults_match_the_setup_formulas() {
     let m = model("tox=10n xj=0.15u dlc=10n cgdl=1e-12 cgsl=2e-12", "nmos");
     let cox = EPS_OX / 10e-9;
     close(m.oxide_capacitance, cox);
-    close(m.get("cgdo").unwrap(), 10e-9 * cox - 1e-12);
-    close(m.get("cgso").unwrap(), 10e-9 * cox - 2e-12);
+    close(
+        m.get("cgdo").unwrap(),
+        oracle_math::product_sub(10e-9, cox, 1e-12),
+    );
+    close(
+        m.get("cgso").unwrap(),
+        oracle_math::product_sub(10e-9, cox, 2e-12),
+    );
     close(m.get("cgbo").unwrap(), 0.);
     close(
         m.get("cf").unwrap(),
-        2. * EPS_OX / PI * (1. + 0.4e-6 / 10e-9_f64).ln(),
+        2. * EPS_OX / PI * oracle_math::log_sum(1., 0.4e-6 / 10e-9_f64),
     );
 
     // DLC given but nonpositive selects C's XJ branch.
@@ -255,8 +267,8 @@ fn defaults_do_not_enable_simulation_or_mutate_the_input_projection() {
         .parse_deck(&parse_deck_text(Path::new("atomic.cir"), text))
         .unwrap();
     let resolver = ModelResolver::new(&netlist.models).unwrap();
-    let resolved = resolver.resolve(&netlist.devices[0]).unwrap().unwrap();
-    let input = bsim3::model_parameters(&resolved).unwrap();
+    let model_binding = resolver.resolve(&netlist.devices[0]).unwrap().unwrap();
+    let input = bsim3::model_parameters(&model_binding).unwrap();
     let defaults = input.model_defaults(&ModelContext::new(27., 27.)).unwrap();
     close(defaults.get("toxm").unwrap(), 8e-9);
     // The ordered explicit projection is unchanged: TOXM was never supplied.

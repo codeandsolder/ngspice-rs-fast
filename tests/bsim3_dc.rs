@@ -1,5 +1,8 @@
 //! Offline sanity checks for the BSIM3 DC core. Numeric parity with C lives in
 //! the opt-in `c_bsim3_dc_reference` suite.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::path::Path;
 
 use model_compact_intrinsic::bsim3v33::{Bias, DcEvaluation, PreparedInstance};
@@ -14,8 +17,8 @@ fn prepared(card: &str, instance: &str) -> PreparedInstance {
         .parse_deck(&parse_deck_text(Path::new("dc.cir"), &text))
         .unwrap();
     let resolver = ModelResolver::new(&netlist.models).unwrap();
-    let resolved = resolver.resolve(&netlist.devices[0]).unwrap().unwrap();
-    let params = bsim3::model_parameters(&resolved).unwrap();
+    let model_binding = resolver.resolve(&netlist.devices[0]).unwrap().unwrap();
+    let params = bsim3::model_parameters(&model_binding).unwrap();
     let context = ModelContext::new(27., 27.);
     params
         .physical_model(&context)
@@ -312,7 +315,11 @@ fn charge_conservation_and_gate_and_drain_derivatives() {
             ] {
                 assert!(
                     (derivative - approximate).abs()
-                        <= absolute + 5e-4 * derivative.abs().max(approximate.abs()),
+                        <= oracle_math::add_product(
+                            absolute,
+                            5e-4,
+                            derivative.abs().max(approximate.abs())
+                        ),
                     "{partition} {gate} {drain} {name}: {derivative:e} vs {approximate:e}"
                 );
             }

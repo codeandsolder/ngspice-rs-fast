@@ -1,3 +1,7 @@
 # `cargo xtask <command>` runs the workspace automation crate (see xtask/).
 [alias]
 xtask = "run --package xtask --"
+
+# Keep local, CI and release compilation on the same portable ISA baseline.
+[target.'cfg(target_arch = "x86_64")']
+rustflags = ["-C", "target-cpu=x86-64-v2"]

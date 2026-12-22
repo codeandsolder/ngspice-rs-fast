@@ -59,7 +59,7 @@ fn s_and_w_cards_keep_terminals_model_and_flag_order() {
         [s("control", "vsense", "instance"), s("on", "", "flag")]
     );
     assert_eq!(w.parameters[0].location.column, 8);
-    assert!(device("w2 a 0 v1 m").parameters.len() == 1);
+    assert_eq!(device("w2 a 0 v1 m").parameters.len(), 1);
 }
 
 #[test]
@@ -102,8 +102,8 @@ fn malformed_and_unsupported_switch_cards_are_positioned_errors() {
         assert!(got.contains(message), "{text}: {got}");
         assert_eq!(error.is_not_yet_ported(), not_yet, "{text}: {got}");
         let location = match &error {
-            SpiceError::Parse { location, .. } => location.clone(),
-            SpiceError::Unsupported {
+            SpiceError::Parse { location, .. }
+            | SpiceError::Unsupported {
                 location: Some(location),
                 ..
             } => location.clone(),

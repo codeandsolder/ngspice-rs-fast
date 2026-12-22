@@ -1,4 +1,7 @@
 //! Independent line and end-to-end RF port regressions.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::{f64::consts::TAU, path::Path, sync::Arc};
 
 use ngspice_rs::analysis::{
@@ -69,27 +72,37 @@ fn dc_and_zero_length_are_constraints_not_artificial_shunts() {
 
 #[test]
 fn unequal_coupled_modes_preserve_power_and_reciprocity() {
-    let p = LineMode::new(mode(50., 2e8)).unwrap();
-    let q = LineMode::new(mode(70., 1.6e8)).unwrap();
+    let first_mode = LineMode::new(mode(50., 2e8)).unwrap();
+    let second_mode = LineMode::new(mode(70., 1.6e8)).unwrap();
     let angle = 0.37_f64;
     let (sin, cos) = angle.sin_cos();
-    let line = PreparedLine::modal(vec![p, q], vec![cos, sin, -sin, cos], 0.1, band()).unwrap();
-    let first = PreparedLine::single(p, 0.1, band()).unwrap();
-    let second = PreparedLine::single(q, 0.1, band()).unwrap();
+    let line = PreparedLine::modal(
+        vec![first_mode, second_mode],
+        vec![cos, sin, -sin, cos],
+        0.1,
+        band(),
+    )
+    .unwrap();
+    let first = PreparedLine::single(first_mode, 0.1, band()).unwrap();
+    let second = PreparedLine::single(second_mode, 0.1, band()).unwrap();
     for hz in [0., 1e6, 5e8, 1e9, 1e10] {
-        let s = line.scattering(hz, 27., 50.).unwrap();
-        let a = first.scattering(hz, 27., 50.).unwrap().get(1, 0).unwrap();
-        let b = second.scattering(hz, 27., 50.).unwrap().get(1, 0).unwrap();
+        let scattering = line.scattering(hz, 27., 50.).unwrap();
+        let forward_transmission = first.scattering(hz, 27., 50.).unwrap().get(1, 0).unwrap();
+        let reverse_transmission = second.scattering(hz, 27., 50.).unwrap().get(1, 0).unwrap();
         close(
-            s.get(2, 1).unwrap(),
-            Complex::real(sin * cos) * (a - b),
+            scattering.get(2, 1).unwrap(),
+            Complex::real(sin * cos) * (forward_transmission - reverse_transmission),
             2e-14,
         );
         for i in 0..4 {
             for j in 0..4 {
-                close(s.get(i, j).unwrap(), s.get(j, i).unwrap(), 1e-15);
+                close(
+                    scattering.get(i, j).unwrap(),
+                    scattering.get(j, i).unwrap(),
+                    1e-15,
+                );
                 let dot = (0..4).fold(Complex::ZERO, |sum, k| {
-                    sum + s.get(k, i).unwrap().conj() * s.get(k, j).unwrap()
+                    sum + scattering.get(k, i).unwrap().conj() * scattering.get(k, j).unwrap()
                 });
                 close(dot, Complex::real(if i == j { 1. } else { 0. }), 2e-14);
             }
@@ -180,9 +193,7 @@ fn prepared_line_runs_through_real_sp_and_ac_ports() {
 
 #[test]
 fn geometry_matches_independent_scikit_rf_reference() {
-    use ngspice_rs::analysis::rf_network::geometry::{
-        Coax, GroundedCpw, Microstrip, ModeLoss, Substrate,
-    };
+    use ngspice_rs::analysis::rf_network::geometry::{Microstrip, ModeLoss, Substrate};
     // scikit-rf 2.2.0, 1 Hz, frequency-invariant dielectric, no dispersion
     // or losses. CPW is conductor-backed and zero-thickness.
     for (width, height, thickness, er, z, eps) in [
@@ -191,19 +202,33 @@ fn geometry_matches_independent_scikit_rf_reference() {
             0.8e-3,
             0.,
             4.4,
-            63.503268067653146,
-            3.2186839143754926,
+            63.503_268_067_653_146,
+            3.218_683_914_375_492_6,
         ),
         (
             1e-3,
             0.8e-3,
             35e-6,
             4.4,
-            62.203031339095034,
-            3.1646935207408653,
+            62.203_031_339_095_034,
+            3.164_693_520_740_865_3,
         ),
-        (0.2e-3, 1e-3, 0., 9.8, 90.02269432867917, 6.040594353278439),
-        (5e-3, 0.5e-3, 0., 2.2, 20.43921552095505, 2.015990046075876),
+        (
+            0.2e-3,
+            1e-3,
+            0.,
+            9.8,
+            90.022_694_328_679_17,
+            6.040_594_353_278_439,
+        ),
+        (
+            5e-3,
+            0.5e-3,
+            0.,
+            2.2,
+            20.439_215_520_955_05,
+            2.015_990_046_075_876,
+        ),
     ] {
         let cross = Microstrip { width, thickness }
             .quasi_static(Substrate {
@@ -219,30 +244,35 @@ fn geometry_matches_independent_scikit_rf_reference() {
         let p = cross.prepare(ModeLoss::default()).unwrap().parameters();
         assert!(((p.inductance / p.capacitance).sqrt() / z - 1.).abs() < 2e-8);
     }
+}
+
+#[test]
+fn grounded_cpw_matches_independent_scikit_rf_reference() {
+    use ngspice_rs::analysis::rf_network::geometry::{GroundedCpw, Substrate};
     for (width, gap, height, er, z, eps) in [
         (
             1e-3,
             0.2e-3,
             0.8e-3,
             4.4,
-            48.93485254446609,
-            2.885529890899531,
+            48.934_852_544_466_09,
+            2.885_529_890_899_531,
         ),
         (
             0.2e-3,
             0.1e-3,
             1e-3,
             9.8,
-            51.33996037546831,
-            5.430740930684419,
+            51.339_960_375_468_31,
+            5.430_740_930_684_419,
         ),
         (
             2e-3,
             0.1e-3,
             0.2e-3,
             3.66,
-            15.401974675626064,
-            3.1183735732951217,
+            15.401_974_675_626_064,
+            3.118_373_573_295_121_7,
         ),
     ] {
         let cross = GroundedCpw { width, gap }
@@ -259,6 +289,11 @@ fn geometry_matches_independent_scikit_rf_reference() {
         );
         assert!((cross.effective_permittivity / eps - 1.).abs() < 5e-6);
     }
+}
+
+#[test]
+fn coax_matches_analytic_reference() {
+    use ngspice_rs::analysis::rf_network::geometry::Coax;
     let coax = Coax {
         inner_radius: 1e-3,
         shield_inner_radius: 3.5e-3,
@@ -267,10 +302,10 @@ fn geometry_matches_independent_scikit_rf_reference() {
     };
     let cross = coax.quasi_static().unwrap();
     assert!(
-        (cross.impedance - 376.730313668 / std::f64::consts::TAU * 3.5_f64.ln() / 1.5).abs()
+        (cross.impedance - 376.730_313_668 / std::f64::consts::TAU * 3.5_f64.ln() / 1.5).abs()
             < 1e-12
     );
-    assert!((cross.velocity() - 299792458. / 1.5).abs() < 1e-7);
+    assert!((cross.velocity() - 299_792_458. / 1.5).abs() < 1e-7);
     let loss = coax.conductor_loss(5.8e7, 20., 0.0039).unwrap();
     assert!(loss.dc_resistance > 0. && loss.skin > 0.);
     let invalid = Coax {
@@ -291,10 +326,10 @@ fn coupled_microstrip_matches_qucs_kirschning_jansen_reference() {
             2e-4,
             4.4,
             [
-                79.975293549611635,
-                42.108690278121792,
-                3.4329014410086169,
-                2.8232237517350418,
+                79.975_293_549_611_64,
+                42.108_690_278_121_79,
+                3.432_901_441_008_617,
+                2.823_223_751_735_042,
             ],
         ),
         (
@@ -303,10 +338,10 @@ fn coupled_microstrip_matches_qucs_kirschning_jansen_reference() {
             1e-4,
             9.8,
             [
-                133.35851520986853,
-                42.258530582179446,
-                6.2700271220999886,
-                5.425856758714974,
+                133.358_515_209_868_53,
+                42.258_530_582_179_446,
+                6.270_027_122_099_989,
+                5.425_856_758_714_974,
             ],
         ),
         (
@@ -315,10 +350,10 @@ fn coupled_microstrip_matches_qucs_kirschning_jansen_reference() {
             1e-3,
             2.2,
             [
-                56.406170266792088,
-                44.635320755383042,
-                1.9603410543742061,
-                1.7670952865793828,
+                56.406_170_266_792_09,
+                44.635_320_755_383_04,
+                1.960_341_054_374_206_1,
+                1.767_095_286_579_382_8,
             ],
         ),
     ] {
@@ -504,15 +539,15 @@ fn passive_junction_binding_is_atomic_and_preserves_floating_ports() {
 
 #[test]
 fn cached_relation_and_material_queries_are_context_correct() {
-    let mut p = mode(50., 2e8);
-    p.resistance = 4.;
-    p.resistance_temperature_coefficient = 0.004;
-    let m = LineMode::new(p)
+    let mut mode_parameters = mode(50., 2e8);
+    mode_parameters.resistance = 4.;
+    mode_parameters.resistance_temperature_coefficient = 0.004;
+    let line_mode = LineMode::new(mode_parameters)
         .unwrap()
         .with_dielectric_loss(1e9, 0.02, 1. / (TAU * 1e9))
         .unwrap();
-    let (_, y) = m.rlgc(1e9, 27.).unwrap();
-    assert!((y.re / y.im - 0.02).abs() < 1e-14);
+    let (_, admittance) = line_mode.rlgc(1e9, 27.).unwrap();
+    assert!((admittance.re / admittance.im - 0.02).abs() < 1e-14);
     let ideal = LineMode::new(mode(50., 2e8))
         .unwrap()
         .propagation(1e9, 27.)
@@ -523,26 +558,32 @@ fn cached_relation_and_material_queries_are_context_correct() {
         Complex::new(50., 0.),
         1e-13,
     );
-    let n = PreparedLine::single(m, 1., band()).unwrap();
-    let a = n.relations(1e9, 27.).unwrap();
-    let b = n.relations(1e9, 27.).unwrap();
-    assert!(Arc::ptr_eq(&a, &b));
-    let hot = n.relations(1e9, 77.).unwrap();
-    assert!(!Arc::ptr_eq(&a, &hot));
+    let prepared_line = PreparedLine::single(line_mode, 1., band()).unwrap();
+    let first_relation = prepared_line.relations(1e9, 27.).unwrap();
+    let second_relation = prepared_line.relations(1e9, 27.).unwrap();
+    assert!(Arc::ptr_eq(&first_relation, &second_relation));
+    let hot = prepared_line.relations(1e9, 77.).unwrap();
+    assert!(!Arc::ptr_eq(&first_relation, &hot));
     assert_ne!(
-        a[0].reflections(50.).unwrap(),
+        first_relation[0].reflections(50.).unwrap(),
         hot[0].reflections(50.).unwrap()
     );
-    let [even, odd] = a[0].reflections(f64::MAX).unwrap();
+    let [even, odd] = first_relation[0].reflections(f64::MAX).unwrap();
     assert!(even.magnitude() <= 1. + 2e-15 && odd.magnitude() <= 1. + 2e-15);
-    let [even, odd] = a[0].reflections(f64::MIN_POSITIVE).unwrap();
+    let [even, odd] = first_relation[0].reflections(f64::MIN_POSITIVE).unwrap();
     assert!(even.magnitude() <= 1. + 2e-15 && odd.magnitude() <= 1. + 2e-15);
-    let q = LineMode::new(mode(70., 1.6e8)).unwrap();
-    let u = std::f64::consts::FRAC_1_SQRT_2;
-    let coupled = PreparedLine::modal(vec![m, q], vec![u, u, u, -u], 1., band()).unwrap();
+    let other_mode = LineMode::new(mode(70., 1.6e8)).unwrap();
+    let normalization = std::f64::consts::FRAC_1_SQRT_2;
+    let coupled = PreparedLine::modal(
+        vec![line_mode, other_mode],
+        vec![normalization, normalization, normalization, -normalization],
+        1.,
+        band(),
+    )
+    .unwrap();
     let (series, shunt) = coupled.rlgc_matrices(1e9, 27.).unwrap();
-    let (z1, y1) = m.rlgc(1e9, 27.).unwrap();
-    let (z2, y2) = q.rlgc(1e9, 27.).unwrap();
+    let (z1, y1) = line_mode.rlgc(1e9, 27.).unwrap();
+    let (z2, y2) = other_mode.rlgc(1e9, 27.).unwrap();
     close(
         series.get(0, 1).unwrap(),
         (z1 - z2) * Complex::real(0.5),
@@ -697,6 +738,53 @@ fn extracted_lumped_filter_and_open_stub_share_physical_port_interface() {
     }
 }
 
+const CPW_DISPERSION_SAMPLES: [(f64, f64, f64, [f64; 4]); 4] = [
+    (
+        1e6,
+        2.772_747_802_730_543_3e-7,
+        1.157_907_327_076_424_7e-10,
+        [
+            -1.203_992_721_610_788_7e-8,
+            -1.610_022_125_809_083_4e-5,
+            9.999_997_202_596_578e-1,
+            -7.478_110_649_043_948e-4,
+        ],
+    ),
+    (
+        1e8,
+        2.772_747_802_730_544e-7,
+        1.157_910_288_342_030_7e-10,
+        [
+            -1.201_822_698_300_997_9e-4,
+            -1.604_123_007_130_611e-3,
+            9.972_039_026_427_473e-1,
+            -7.471_137_061_836_267e-2,
+        ],
+    ),
+    (
+        1e9,
+        2.772_747_802_730_543_3e-7,
+        1.158_094_160_739_729_2e-10,
+        [
+            -9.993_785_469_398_027e-3,
+            -1.077_470_799_447_461_9e-2,
+            7.330_976_238_355_134e-1,
+            -6.799_646_342_614_813e-1,
+        ],
+    ),
+    (
+        1e10,
+        2.772_747_802_730_543_3e-7,
+        1.169_477_869_349_036_7e-10,
+        [
+            -2.354_759_566_095_080_2e-2,
+            -8.335_791_472_085_663e-3,
+            3.336_013_668_016_745_7e-1,
+            -9.423_832_306_377_151e-1,
+        ],
+    ),
+];
+
 #[test]
 fn frequency_sampled_cpw_dispersion_matches_independent_wideband_reference() {
     use ngspice_rs::analysis::rf_network::{
@@ -706,52 +794,7 @@ fn frequency_sampled_cpw_dispersion_matches_independent_wideband_reference() {
     };
     // scikit-rf 2.2.0 CPW, backside ground, zero thickness, lossless,
     // frequency-invariant substrate epsilon=4.4; geometric dispersion enabled.
-    let samples = [
-        (
-            1e6,
-            2.77274780273054328e-7,
-            1.15790732707642472e-10,
-            [
-                -1.20399272161078872e-8,
-                -1.61002212580908335e-5,
-                9.99999720259657776e-1,
-                -7.47811064904394820e-4,
-            ],
-        ),
-        (
-            1e8,
-            2.77274780273054381e-7,
-            1.15791028834203073e-10,
-            [
-                -1.20182269830099788e-4,
-                -1.60412300713061104e-3,
-                9.97203902642747275e-1,
-                -7.47113706183626658e-2,
-            ],
-        ),
-        (
-            1e9,
-            2.77274780273054328e-7,
-            1.15809416073972924e-10,
-            [
-                -9.99378546939802721e-3,
-                -1.07747079944746187e-2,
-                7.33097623835513357e-1,
-                -6.79964634261481349e-1,
-            ],
-        ),
-        (
-            1e10,
-            2.77274780273054328e-7,
-            1.16947786934903667e-10,
-            [
-                -2.35475956609508021e-2,
-                -8.33579147208566261e-3,
-                3.33601366801674570e-1,
-                -9.42383230637715119e-1,
-            ],
-        ),
-    ];
+    let samples = CPW_DISPERSION_SAMPLES;
     let band = FrequencyBand::new(1e6, 1e10).unwrap();
     let mode = GroundedCpw {
         width: 1e-3,
@@ -779,10 +822,7 @@ fn frequency_sampled_cpw_dispersion_matches_independent_wideband_reference() {
             .collect(),
     )
     .unwrap();
-    let prepared = original
-        .clone()
-        .with_dispersion(vec![Some(dispersion)])
-        .unwrap();
+    let prepared = original.with_dispersion(vec![Some(dispersion)]).unwrap();
     assert!(!Arc::ptr_eq(
         &initial,
         &prepared.relations(1e10, 27.).unwrap()
@@ -841,11 +881,18 @@ fn geometry_discontinuities_preserve_positive_elements_and_reference_planes() {
         width: 0.8e-3,
         thickness: 0.,
     };
-    let bend = wide.right_angle_corner(substrate, band).unwrap();
-    assert_eq!(bend.element_count(), 3);
-    let expected_cap = 1e-12 * 2e-3 * ((10.35 * 4.4 + 2.5) * 2.5 + (2.6 * 4.4 + 5.64));
+    let corner = wide.right_angle_corner(substrate, band).unwrap();
+    assert_eq!(corner.element_count(), 3);
+    let expected_cap = 1e-12
+        * 2e-3
+        * (oracle_math::product_add(
+            oracle_math::product_add(10.35, 4.4, 2.5),
+            2.5,
+            oracle_math::product_add(2.6, 4.4, 5.64),
+        ));
     assert!(
-        bend.elements()
+        corner
+            .elements()
             .iter()
             .any(|e| matches!(e.element,Element::Capacitance(c) if (c-expected_cap).abs()<1e-25))
     );

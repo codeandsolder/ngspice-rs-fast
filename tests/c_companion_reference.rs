@@ -13,6 +13,9 @@
 //! `xtask::compare::TRAN`): two correct trap/Gear solutions of one circuit can
 //! legitimately differ by about the accuracy ngspice itself targets. The decks
 //! use `tmax = tau/100` so linear resampling adds far less than that.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_conformance::fixtures::DeckInputs;
 use ngspice_conformance::ngspice::Scratch;
 use ngspice_conformance::process::{ProcessLimits, run};
@@ -28,11 +31,11 @@ fn at(plot: &Plot, name: &str, t: f64) -> f64 {
     let column = plot.column(name).unwrap_or_else(|| panic!("no {name}"));
     let upper = time.partition_point(|v| v.re < t).min(time.len() - 1);
     let lower = upper.saturating_sub(1);
-    if upper == lower || time[upper].re == t {
+    if upper == lower || oracle_math::equal(time[upper].re, t) {
         return column[upper].re;
     }
     let f = (t - time[lower].re) / (time[upper].re - time[lower].re);
-    (1. - f) * column[lower].re + f * column[upper].re
+    oracle_math::product_add(1. - f, column[lower].re, f * column[upper].re)
 }
 
 fn run_c(tag: &str, deck: &str) -> Plot {
@@ -93,8 +96,9 @@ fn compare(
         }
     }
     assert!((times[times.len() - 1].re - stop).abs() <= 1e-9 * stop);
-    let mut instants: Vec<f64> = (0..=((stop / grid).round() as usize))
-        .map(|i| i as f64 * grid)
+    let mut instants: Vec<f64> = (0..=(oracle_math::grid_count((stop / grid).round())
+        .expect("reference grid count is representable")))
+        .map(|i| oracle_math::exact_integer(i).expect("reference integer fits binary64") * grid)
         .collect();
     instants.extend(breakpoints);
     let mut worst: f64 = 0.;
@@ -102,7 +106,7 @@ fn compare(
         let floor = if name.starts_with('i') { 1e-12 } else { 1e-6 };
         for &t in &instants {
             let (ours, theirs) = (at(&rust, name, t), at(&c, name, t));
-            let bound = 1e-3 * theirs.abs() + floor;
+            let bound = oracle_math::product_add(1e-3, theirs.abs(), floor);
             worst = worst.max((ours - theirs).abs() / bound);
             assert!(
                 (ours - theirs).abs() <= bound,

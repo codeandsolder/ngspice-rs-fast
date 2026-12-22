@@ -752,12 +752,15 @@ mod tests {
         let point = |dp: f64, dq: f64| f(at[0] + dp, at[1] + dq, at[2]);
         let value = point(0., 0.);
         assert!((d.value - value).abs() <= 1e-12 * value.abs().max(1.));
+        let twice_center = 2. * value;
+        let twice_forward = 2. * point(h, 0.);
+        let twice_reverse = 2. * point(-h, 0.);
         let wanted = [
             (d.d1_p, (point(h, 0.) - point(-h, 0.)) / (2. * h)),
             (d.d1_q, (point(0., h) - point(0., -h)) / (2. * h)),
             (
                 d.d2_p2,
-                (point(h, 0.) - 2. * value + point(-h, 0.)) / (h * h),
+                (point(h, 0.) - twice_center + point(-h, 0.)) / (h * h),
             ),
             (
                 d.d2_pq,
@@ -765,7 +768,7 @@ mod tests {
             ),
             (
                 d.d3_p3,
-                (point(2. * h, 0.) - 2. * point(h, 0.) + 2. * point(-h, 0.) - point(-2. * h, 0.))
+                (point(2. * h, 0.) - twice_forward + twice_reverse - point(-2. * h, 0.))
                     / (2. * h * h * h),
             ),
         ];
@@ -780,20 +783,31 @@ mod tests {
     #[test]
     fn derivative_arithmetic_matches_closed_forms() {
         let at = [0.3, 0.7, -0.2];
-        let p = var(0, at[0]);
-        let q = var(1, at[1]);
-        let r = var(2, at[2]);
-        let mut q1 = q;
-        q1.value += 1.;
-        let f = p.mul(&q).plus(&r).exp().div(&q1.sqrt());
-        check(&f, |p, q, r| (p * q + r).exp() / (q + 1.).sqrt(), at);
-        let g = p.times(2.).tan().mul(&p.inv());
-        check(&g, |p, _, _| (2. * p).tan() / p, at);
-        // The mixed third derivative of p q r is exactly 1.
-        assert_eq!(p.mul(&q).mul(&r).d3_pqr, 1.);
+        let first = var(0, at[0]);
+        let second = var(1, at[1]);
+        let third = var(2, at[2]);
+        let mut shifted_second = second;
+        shifted_second.value += 1.;
+        let exponential_ratio = first
+            .mul(&second)
+            .plus(&third)
+            .exp()
+            .div(&shifted_second.sqrt());
+        check(
+            &exponential_ratio,
+            |first, second, third| {
+                let product = first * second;
+                (product + third).exp() / (second + 1.).sqrt()
+            },
+            at,
+        );
+        let tangent_ratio = first.times(2.).tan().mul(&first.inv());
+        check(&tangent_ratio, |first, _, _| (2. * first).tan() / first, at);
+        // The mixed third derivative of first second third is exactly 1.
+        assert_eq!(first.mul(&second).mul(&third).d3_pqr, 1.);
         // sqrtder.c: all derivatives vanish at a zero argument.
         assert_eq!(Dderivs::default().sqrt(), Dderivs::default());
-        let t = Taylor::single(2., 3.);
-        assert_eq!((t.xx, t.xxx, t.yy), (2., 3., 0.));
+        let taylor = Taylor::single(2., 3.);
+        assert_eq!((taylor.xx, taylor.xxx, taylor.yy), (2., 3., 0.));
     }
 }

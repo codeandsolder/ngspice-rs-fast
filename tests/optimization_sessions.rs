@@ -1,4 +1,7 @@
 //! #113: independent candidate worker ownership and bounded deterministic scheduling.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::num::NonZeroUsize;
 use std::path::Path;
 
@@ -234,7 +237,16 @@ fn parallel_stream_preserves_order_and_matches_serial_numeric_results() {
     let (plan, analyses, outputs) = simple();
     let scenarios = [independent(&analyses, &outputs)];
     let work = (0..37)
-        .map(|i| candidate(1000 + i, 1000. + (i % 13) as Real * 17.))
+        .map(|i| {
+            candidate(
+                1000 + i,
+                oracle_math::add_product(
+                    1000.,
+                    oracle_math::exact_integer(i % 13).expect("reference integer fits binary64"),
+                    17.,
+                ),
+            )
+        })
         .collect::<Vec<_>>();
     let mut serial = CandidateWorker::new(&plan, EvalLimits::default()).unwrap();
     let mut serial_values = Vec::new();
@@ -277,10 +289,10 @@ fn parallel_tail_resource_limit_and_rebuilt_topology_are_explicit() {
         .map(|i| CandidateJob {
             id: i,
             values: vec![
-                1000. + i as Real,
-                2000. + i as Real,
-                3000. + i as Real,
-                4000. + i as Real,
+                1000. + oracle_math::exact_integer(i).expect("reference integer fits binary64"),
+                2000. + oracle_math::exact_integer(i).expect("reference integer fits binary64"),
+                3000. + oracle_math::exact_integer(i).expect("reference integer fits binary64"),
+                4000. + oracle_math::exact_integer(i).expect("reference integer fits binary64"),
             ],
         })
         .collect::<Vec<_>>();
@@ -321,6 +333,10 @@ fn parallel_tail_resource_limit_and_rebuilt_topology_are_explicit() {
 }
 
 #[test]
+#[expect(
+    clippy::literal_string_with_formatting_args,
+    reason = "braced expressions are SPICE fixture syntax, not Rust format arguments"
+)]
 fn deck_analysis_expressions_rebind_per_candidate_without_stale_timing() {
     let source = deck(
         ".param r=1k stop=10u\nv1 in 0 10\nr1 in out {r}\nr2 out 0 1k\nc1 out 0 1u\n.tran 1u {stop}",
@@ -469,7 +485,14 @@ fn benchmark_ten_thousand_independent_candidates() {
         let stats = run_parallel(
             &plan,
             &scenarios,
-            (0..10_000).map(|i| candidate(i, 1000. + (i % 1000) as Real)),
+            (0..10_000).map(|i| {
+                candidate(
+                    i,
+                    1000.
+                        + oracle_math::exact_integer(i % 1000)
+                            .expect("reference integer fits binary64"),
+                )
+            }),
             NonZeroUsize::new(workers).unwrap(),
             NonZeroUsize::new(10_000).unwrap(),
             EvalLimits::default(),

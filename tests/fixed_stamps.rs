@@ -3,6 +3,9 @@
 //! values by element (`SparseMatrix::add_fixed`, C's `TSTALLOC` pointers).
 //! Every load must assemble exactly the matrix an unbound (triplet) load
 //! assembles, and the verification must not outlive a change of devices.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::path::Path;
 
 use ngspice_rs::devices::{AnalysisMode, Circuit, IterationPhase, LoadRequest, ModelContext};
@@ -36,7 +39,9 @@ fn circuit_from(deck: &str) -> Circuit {
 fn bias(circuit: &Circuit) -> Vector {
     let mut x = Vector::from_slice(
         &(0..circuit.unknown_count())
-            .map(|row| 0.01 * row as f64)
+            .map(|row| {
+                0.01 * oracle_math::exact_integer(row).expect("reference integer fits binary64")
+            })
             .collect::<Vec<_>>(),
     );
     for (name, volts) in [("vdd", 5.), ("n0", 2.), ("n1", 3.5), ("n2", 1.)] {

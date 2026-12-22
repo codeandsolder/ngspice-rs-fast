@@ -3,6 +3,9 @@
 //! closed-form Volterra kernels of a diode's exponential; the committed C
 //! goldens are verified by `cargo xtask golden verify` and the opt-in live-C
 //! comparison is `c_disto_reference.rs`.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use std::path::Path;
 
 use ngspice_rs::analysis::{Plot, RunConfig};
@@ -66,17 +69,23 @@ impl DiodeStage {
     /// The bias by bisection of the (monotonic) closed form.
     fn bias(&self) -> f64 {
         let vte = self.vte();
-        let f = |v: f64| self.is * ((v / vte).exp() - 1.) + v / self.r + GMIN * v - self.i0;
+        let f = |v: f64| {
+            oracle_math::add_product(
+                oracle_math::product_add(self.is, oracle_math::exp_delta(v / vte), v / self.r),
+                GMIN,
+                v,
+            ) - self.i0
+        };
         let (mut low, mut high) = (0., 2.);
         for _ in 0..200 {
-            let mid = 0.5 * (low + high);
+            let mid = oracle_math::product(0.5, low + high);
             if f(mid) > 0. {
                 high = mid;
             } else {
                 low = mid;
             }
         }
-        0.5 * (low + high)
+        oracle_math::product(0.5, low + high)
     }
 
     /// (total small-signal conductance, c2, c3) at the bias: the exponential's
@@ -114,7 +123,7 @@ fn diode_harmonics_follow_the_exponential_taylor_coefficients() {
     // stamp: `i1 0 a ... distof1 A` pulls 0.5 A out of `a`.
     let h1 = -0.5 * amplitude / g;
     let h2 = -c2 * h1 * h1 / g;
-    let h3 = -(c2 * 2. * h1 * h2 + c3 * h1 * h1 * h1) / g;
+    let h3 = -(oracle_math::product_add(c2 * 2. * h1, h2, c3 * h1 * h1 * h1)) / g;
     for plot in &plots {
         assert_eq!(column(plot, "frequency").len(), 5);
     }
@@ -137,9 +146,9 @@ fn diode_harmonics_follow_the_exponential_taylor_coefficients() {
 #[test]
 fn diode_intermodulation_follows_the_volterra_kernels() {
     let stage = DiodeStage::STAGE;
-    let (a, b) = (2e-6, 1e-6);
+    let (first_amplitude, second_amplitude) = (2e-6, 1e-6);
     let plots = run(&stage.deck(
-        &format!("distof1 {a} distof2 {b}"),
+        &format!("distof1 {first_amplitude} distof2 {second_amplitude}"),
         ".disto oct 1 1k 4k 0.9",
     ));
     let titles: Vec<&str> = plots.iter().map(|p| p.plotname.as_str()).collect();
@@ -152,11 +161,16 @@ fn diode_intermodulation_follows_the_volterra_kernels() {
         ]
     );
     let (g, c2, c3) = stage.coefficients();
-    let (x, y) = (-0.5 * a / g, -0.5 * b / g);
-    let sum = -c2 * x * y / g;
-    let h2 = -c2 * x * x / g;
+    let (first_input, second_input) = (-0.5 * first_amplitude / g, -0.5 * second_amplitude / g);
+    let sum = -c2 * first_input * second_input / g;
+    let h2 = -c2 * first_input * first_input / g;
     // dloadfns.c D1n2F12: (c2 (4 X M + 2 B X2) + 3 c3 X^2 B) / 3.
-    let third = -(c2 * (4. * x * sum + 2. * y * h2) + 3. * c3 * x * x * y) / 3. / g;
+    let third = -(oracle_math::product_add(
+        c2,
+        oracle_math::product_add(4. * first_input, sum, 2. * second_input * h2),
+        3. * c3 * first_input * first_input * second_input,
+    )) / 3.
+        / g;
     for value in column(&plots[0], "v(a)") {
         close(value, 4. * sum, 1e-9);
     }
@@ -226,14 +240,14 @@ mod binding {
     use ngspice_rs::primitives::{Complex, NodeId, NodeTable, SpiceResult};
 
     #[derive(Debug)]
-    struct Terms {
+    struct ReferenceDevice {
         nodes: [NodeId; 2],
         terms: Vec<DistortionTerm>,
         probe: Option<NodeId>,
     }
 
-    impl Device for Terms {
-        fn name(&self) -> &str {
+    impl Device for ReferenceDevice {
+        fn name(&self) -> &'static str {
             "x1"
         }
         fn designator(&self) -> char {
@@ -268,7 +282,7 @@ mod binding {
         circuit.add_node("b").unwrap();
         circuit.add_node("c").unwrap();
         circuit
-            .add_device(Box::new(Terms {
+            .add_device(Box::new(ReferenceDevice {
                 nodes: [a, NodeId::GROUND],
                 terms,
                 probe,

@@ -1,5 +1,8 @@
 //! Trace the reference ordering of state writes, integration, convergence
 //! and matrix/RHS stamps. Numerical goldens are additionally checked against C.
+
+use ngspice_conformance::arithmetic as oracle_math;
+
 use super::super::{
     fields::{Instance, Model},
     host::{LoadCkt, mode, node, state},
@@ -82,9 +85,13 @@ impl LoadCkt for Trace {
     }
     fn integrate(&mut self, cap: f64, slot: usize) -> SpiceResult<(f64, f64)> {
         self.event(2, slot as u64, 0, cap);
-        let derivative = self.ag(0) * self.s0[slot] + self.ag(1) * self.s1[slot];
+        let derivative =
+            oracle_math::product_add(self.ag(0), self.s0[slot], self.ag(1) * self.s1[slot]);
         self.s0[slot + 1] = derivative;
-        Ok((self.ag(0) * cap, derivative - self.ag(0) * self.s0[slot]))
+        Ok((
+            self.ag(0) * cap,
+            oracle_math::sub_product(derivative, self.ag(0), self.s0[slot]),
+        ))
     }
     fn noncon(&mut self) {
         self.event(3, 0, 0, 0.);
@@ -127,6 +134,10 @@ impl LoadCkt for Trace {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the ordered load trace and exact field writes must remain correlated for each reference model version"
+)]
 fn load_event_sequence_and_field_values() {
     // Baseline at 302ce72, before splitting the translated load.
     for (version, diode, cap, gate, body, nqs, events, order) in [
@@ -369,8 +380,8 @@ impl PhysicalFixture {
         let gd = instance.gds;
         let gb = instance.gmbs;
         let mut gradient = [gm, gd, -(gm + gd + gb), gb];
-        let mut q = [instance.qgate, instance.qdrn, instance.qsrc, instance.qbulk];
-        let mut c = [
+        let mut charges = [instance.qgate, instance.qdrn, instance.qsrc, instance.qbulk];
+        let mut capacitances = [
             [instance.cggb, instance.cgdb, instance.cgsb, instance.cgbb],
             [instance.cdgb, instance.cddb, instance.cdsb, instance.cdbb],
             [instance.csgb, instance.csdb, instance.cssb, instance.csbb],
@@ -378,17 +389,17 @@ impl PhysicalFixture {
         ];
         if instance.mode < 0 {
             gradient.swap(1, 2);
-            q.swap(1, 2);
-            c.swap(1, 2);
-            for row in &mut c {
+            charges.swap(1, 2);
+            capacitances.swap(1, 2);
+            for row in &mut capacitances {
                 row.swap(1, 2);
             }
         }
         PhysicalPoint {
             current: pol * mode * transport.unscaled_drain_current,
             current_gradient: gradient.map(|x| mode * x),
-            charge: q.map(|x| pol * x),
-            capacitance: c,
+            charge: charges.map(|x| pol * x),
+            capacitance: capacitances,
         }
     }
 }
@@ -396,7 +407,10 @@ impl PhysicalFixture {
 fn richardson([minus, plus, minus_half, plus_half]: [f64; 4], h: f64) -> (f64, f64) {
     let coarse = (plus - minus) / (2. * h);
     let fine = (plus_half - minus_half) / h;
-    ((4. * fine - coarse) / 3., (fine - coarse).abs())
+    (
+        (oracle_math::product_sub(4., fine, coarse)) / 3.,
+        (fine - coarse).abs(),
+    )
 }
 
 fn record_error(
@@ -462,7 +476,7 @@ fn check_physical_point(
             errors,
             p.current_gradient[col],
             reference,
-            3e-5 * reference.abs() + error * 0.1 + 1e-13,
+            oracle_math::product_add(3e-5, reference.abs(), error * 0.1) + 1e-13,
             || format!("{context}: current col {col}"),
         );
         for row in 0..4 {
@@ -472,7 +486,7 @@ fn check_physical_point(
                 errors,
                 p.capacitance[row][col],
                 reference,
-                3e-5 * reference.abs() + error * 0.1 + 1e-21,
+                oracle_math::product_add(3e-5, reference.abs(), error * 0.1) + 1e-21,
                 || format!("{context}: charge row {row} col {col}"),
             );
         }
@@ -523,7 +537,7 @@ fn smoothed_drain_preserves_small_signal_and_saturation_limits() {
         (1e-6, 9.803_921_191_697_806e-7),
         (1e-9, 9.803_921_568_250_522e-10),
         (1e-12, 9.803_921_568_627_074e-13),
-        (1e-15, 9.803_921_568_627_451e-16),
+        (1e-15, 9.803_921_568_627_45e-16),
         (1e-18, 9.803_921_568_627_452e-19),
     ] {
         let p = super::smooth_drain(sat, drain, delta)
@@ -574,8 +588,14 @@ fn smoothed_drain_preserves_small_signal_and_saturation_limits() {
             }),
             h,
         );
-        assert!((p.saturation_partial - ds).abs() < 2e-8 * ds.abs() + es * 0.1 + 2e-10);
-        assert!((p.drain_partial - dd).abs() < 2e-8 * dd.abs() + ed * 0.1 + 2e-10);
+        assert!(
+            (p.saturation_partial - ds).abs()
+                < oracle_math::product_add(2e-8, ds.abs(), es * 0.1) + 2e-10
+        );
+        assert!(
+            (p.drain_partial - dd).abs()
+                < oracle_math::product_add(2e-8, dd.abs(), ed * 0.1) + 2e-10
+        );
     }
 }
 
@@ -591,21 +611,37 @@ fn intrinsic_physics_preserves_orientation_common_mode_and_low_drain_limit() {
             reversed.swap(1, 2);
             let b = fixture.evaluate(reversed);
             let common = fixture.evaluate(forward.map(|v| v + 0.125));
-            assert!((a.current + b.current).abs() < 1e-13 * a.current.abs() + 1e-18);
-            assert!((a.current - common.current).abs() < 1e-13 * a.current.abs() + 1e-18);
+            assert!(
+                (a.current + b.current).abs()
+                    < oracle_math::product_add(1e-13, a.current.abs(), 1e-18)
+            );
+            assert!(
+                (a.current - common.current).abs()
+                    < oracle_math::product_add(1e-13, a.current.abs(), 1e-18)
+            );
             let swap = [0, 2, 1, 3];
             for i in 0..4 {
                 let q = a.charge[i];
-                assert!((q - b.charge[swap[i]]).abs() < 1e-13 * q.abs() + 1e-28);
-                assert!((q - common.charge[i]).abs() < 1e-13 * q.abs() + 1e-28);
+                assert!(
+                    (q - b.charge[swap[i]]).abs() < oracle_math::product_add(1e-13, q.abs(), 1e-28)
+                );
+                assert!(
+                    (q - common.charge[i]).abs() < oracle_math::product_add(1e-13, q.abs(), 1e-28)
+                );
                 assert!(
                     (a.current_gradient[i] + b.current_gradient[swap[i]]).abs()
-                        < 1e-12 * a.current_gradient[i].abs() + 1e-18
+                        < oracle_math::product_add(1e-12, a.current_gradient[i].abs(), 1e-18)
                 );
                 for j in 0..4 {
                     let c = a.capacitance[i][j];
-                    assert!((c - b.capacitance[swap[i]][swap[j]]).abs() < 1e-12 * c.abs() + 1e-28);
-                    assert!((c - common.capacitance[i][j]).abs() < 1e-12 * c.abs() + 1e-28);
+                    assert!(
+                        (c - b.capacitance[swap[i]][swap[j]]).abs()
+                            < oracle_math::product_add(1e-12, c.abs(), 1e-28)
+                    );
+                    assert!(
+                        (c - common.capacitance[i][j]).abs()
+                            < oracle_math::product_add(1e-12, c.abs(), 1e-28)
+                    );
                 }
             }
             assert!(a.capacitance[0][0] > 0.);
@@ -635,7 +671,7 @@ fn saturation_quadratic_has_regular_linear_limit() {
         let c = 0.125_f64;
         let root = super::SaturationRoot::new(&a, b, c).unwrap();
         let y = root.value;
-        assert!((0.5 * a * y * y - b * y + c).abs() < 4. * f64::EPSILON);
+        assert!((oracle_math::product_sub(0.5 * a * y, y, b * y) + c).abs() < 4. * f64::EPSILON);
         if a.abs() < 1e-15 {
             assert!((y - c / b).abs() < 4. * f64::EPSILON);
         }
@@ -655,7 +691,10 @@ fn saturation_quadratic_has_regular_linear_limit() {
                 h,
             );
             let derivative = root.derivative(&da, &db, &dc).unwrap();
-            assert!((derivative - expected).abs() < 1e-9 * expected.abs() + error * 0.1 + 1e-12);
+            assert!(
+                (derivative - expected).abs()
+                    < oracle_math::product_add(1e-9, expected.abs(), error * 0.1) + 1e-12
+            );
         }
     }
 }
@@ -667,7 +706,10 @@ fn depletion_charge_preserves_tiny_positive_charge_and_continuation() {
         let (charge, slope) = super::depletion_charge(k1, increment).unwrap();
         assert!(charge > 0.);
         let difference = charge / k1;
-        assert!((difference * (k1 + difference) - increment).abs() < 8. * f64::EPSILON * increment);
+        assert!(
+            (oracle_math::product_sub(difference, k1 + difference, increment)).abs()
+                < 8. * f64::EPSILON * increment
+        );
         assert!(slope > 0. && slope <= 1.);
     }
     assert_eq!(super::depletion_charge(k1, 0.).unwrap(), (0., 1.));
@@ -708,11 +750,15 @@ fn channel_quadratic_is_regular_as_series_resistance_vanishes() {
                 let a = baseline.evaluate(v);
                 let b = fixture.evaluate(v);
                 assert!(
-                    (a.current - b.current).abs() < 1e-8 * a.current.abs() + 1e-25,
+                    (a.current - b.current).abs()
+                        < oracle_math::product_add(1e-8, a.current.abs(), 1e-25),
                     "polarity {polarity}, resistance {r:e}, bias {bias:?}"
                 );
                 for (expected, actual) in a.current_gradient.into_iter().zip(b.current_gradient) {
-                    assert!((expected - actual).abs() < 1e-8 * expected.abs() + 1e-22);
+                    assert!(
+                        (expected - actual).abs()
+                            < oracle_math::product_add(1e-8, expected.abs(), 1e-22)
+                    );
                 }
             }
         }
@@ -750,7 +796,7 @@ fn subthreshold_and_mobility_modes_have_independent_channel_derivatives() {
                             &mut errors,
                             p.current_gradient[col],
                             expected,
-                            1e-4 * expected.abs() + 0.2 * error + 1e-27,
+                            oracle_math::product_add(1e-4, expected.abs(), 0.2 * error) + 1e-27,
                             || {
                                 format!(
                                     "polarity {polarity}, mobility {mobility}, temperature {temperature}, gate {gate}, col {col}"
@@ -786,7 +832,10 @@ fn smooth_positive_retains_small_tail_and_slope() {
             .map(|delta| super::smooth_positive(x + delta, 0.0025).unwrap().0);
         let (expected, error) = richardson(samples, h);
         assert!(value > 0.);
-        assert!((slope - expected).abs() < 1e-8 * expected.abs() + error + 1e-12);
+        assert!(
+            (slope - expected).abs()
+                < oracle_math::product_add(1e-8, expected.abs(), error) + 1e-12
+        );
     }
 }
 
@@ -875,12 +924,16 @@ fn assert_conserved(values: &[f64], label: &str) {
     let total: f64 = values.iter().sum();
     let magnitude: f64 = values.iter().map(|x| x.abs()).sum();
     assert!(
-        total.abs() <= 256. * f64::EPSILON * magnitude + 1e-26,
+        total.abs() <= oracle_math::product_add(256. * f64::EPSILON, magnitude, 1e-26),
         "{label}: residual={total:e}, magnitude={magnitude:e}, values={values:?}"
     );
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "physical row conservation and common-mode invariance are checked across the same aliased topology"
+)]
 fn full_nonlinear_stamps_conserve_physical_rows_and_common_mode_with_aliases() {
     let q = usize::try_from(node::Q).unwrap();
     for polarity in [-1, 1] {
@@ -956,8 +1009,8 @@ fn full_nonlinear_stamps_conserve_physical_rows_and_common_mode_with_aliases() {
                     let mut trace = junction_trace(kind, voltage);
                     if kind == mode::MODEDCOP {
                         trace.physical = Some(([0.; node::COUNT], [0.; node::COUNT]));
-                        trace.voltage[node::DP as usize] -= p * 0.01;
-                        trace.voltage[node::SP as usize] += p * 0.005;
+                        trace.voltage[node::DP as usize] -= oracle_math::product(p, 0.01);
+                        trace.voltage[node::SP as usize] += oracle_math::product(p, 0.005);
                         if nqs != 0 {
                             trace.voltage[q] = p * 1e-4;
                         }
@@ -979,7 +1032,7 @@ fn full_nonlinear_stamps_conserve_physical_rows_and_common_mode_with_aliases() {
                                 + magnitude[row];
                             assert!(
                                 (physical[row] - affine).abs()
-                                    <= 256. * f64::EPSILON * scale + 1e-26,
+                                    <= oracle_math::product_add(256. * f64::EPSILON, scale, 1e-26),
                                 "{label} row {row}: physical={:e} affine={affine:e}, scale={scale:e}",
                                 physical[row]
                             );
@@ -1008,6 +1061,10 @@ fn full_nonlinear_stamps_conserve_physical_rows_and_common_mode_with_aliases() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the channel, charge and partial series are compared on the same independently sampled trajectory"
+)]
 fn channel_and_intrinsic_charge_share_physical_trajectory_and_partial_series() -> SpiceResult<()> {
     use crate::maths::taylor::{Jet, differential::Differential};
 
@@ -1022,7 +1079,8 @@ fn channel_and_intrinsic_charge_share_physical_trajectory_and_partial_series() -
         assert!(
             actual.is_finite()
                 && expected.is_finite()
-                && (actual - expected).abs() <= absolute + 2e-6 * actual.abs().max(expected.abs()),
+                && (actual - expected).abs()
+                    <= oracle_math::add_product(absolute, 2e-6, actual.abs().max(expected.abs())),
             "{context}: {actual:e} vs {expected:e}"
         );
     }
@@ -1040,7 +1098,7 @@ fn channel_and_intrinsic_charge_share_physical_trajectory_and_partial_series() -
                         capModGiven: true,
                         cvchargeMod: mobility % 2,
                         cvchargeModGiven: true,
-                        xpart: [0., 0.5, 1.][mobility as usize % 3],
+                        xpart: [0., 0.5, 1.][usize::try_from(mobility).unwrap() % 3],
                         xpartGiven: true,
                         ..Model::default()
                     },
@@ -1141,7 +1199,7 @@ fn channel_and_intrinsic_charge_share_physical_trajectory_and_partial_series() -
                                 assert_close(
                                     actual,
                                     reference,
-                                    absolute + 0.1 * error,
+                                    oracle_math::add_product(absolute, 0.1, error),
                                     &format!("{context} col={column}"),
                                 );
                             }
@@ -1157,6 +1215,10 @@ fn channel_and_intrinsic_charge_share_physical_trajectory_and_partial_series() -
 /// Check terminal incidence and independent history coordinates against the
 /// ordinary scalar stamp, not the physical evaluator's own reconstruction.
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "reference stamps, physical incidence and stored history are checked on one ordered mode and topology matrix"
+)]
 fn physical_incidence_matches_reference_stamp_and_history() -> SpiceResult<()> {
     for (polarity, trnqs, xpart) in [-1, 1].into_iter().flat_map(|polarity| {
         [(0, 0.), (1, 0.), (1, 0.5), (1, 1.)].map(|(trnqs, xpart)| (polarity, trnqs, xpart))
@@ -1233,6 +1295,10 @@ fn physical_incidence_matches_reference_stamp_and_history() -> SpiceResult<()> {
                 )?;
                 let parameters = super::LoadParameters::new(&model, &instance, &size, 300.15);
                 for (drain, gate_voltage) in [(0.8, 1.2), (-0.25, 0.9), (0.8, -0.5)] {
+                    use crate::maths::taylor::{
+                        BranchCapture, ObservedDifferential, differential::Differential,
+                    };
+
                     let p = f64::from(polarity);
                     let voltage = [
                         drain + 0.01,
@@ -1275,9 +1341,7 @@ fn physical_incidence_matches_reference_stamp_and_history() -> SpiceResult<()> {
                     )?;
                     // The same mode/topology matrix must also have unique
                     // structural comparison identities in a traced germ.
-                    use crate::maths::taylor::{
-                        BranchCapture, ObservedDifferential, differential::Differential,
-                    };
+
                     let capture = std::cell::RefCell::new(BranchCapture::default());
                     let mut traced_instance = instance.clone();
                     let traced = super::physical::evaluate(
@@ -1333,7 +1397,11 @@ fn physical_incidence_matches_reference_stamp_and_history() -> SpiceResult<()> {
                             .fold(-reference.rhs[row], |sum, (g, v)| g.mul_add(v, sum));
                         assert!(
                             (value - expected).abs()
-                                <= 1e-12 + 1e-7 * value.abs().max(expected.abs()),
+                                <= oracle_math::add_product(
+                                    1e-12,
+                                    1e-7,
+                                    value.abs().max(expected.abs())
+                                ),
                             "{label} F[{row}]: {value:e} vs {expected:e}"
                         );
                     }
@@ -1345,7 +1413,11 @@ fn physical_incidence_matches_reference_stamp_and_history() -> SpiceResult<()> {
                         };
                         assert!(
                             (value - expected).abs()
-                                <= 1e-24 + 1e-9 * value.abs().max(expected.abs()),
+                                <= oracle_math::add_product(
+                                    1e-24,
+                                    1e-9,
+                                    value.abs().max(expected.abs())
+                                ),
                             "{label} Q[{slot}]: {value:e} vs {expected:e}"
                         );
                     }
@@ -1354,7 +1426,11 @@ fn physical_incidence_matches_reference_stamp_and_history() -> SpiceResult<()> {
                             let expected = transient.s0[slot];
                             assert!(
                                 (value - expected).abs()
-                                    <= 1e-24 + 1e-9 * value.abs().max(expected.abs()),
+                                    <= oracle_math::add_product(
+                                        1e-24,
+                                        1e-9,
+                                        value.abs().max(expected.abs())
+                                    ),
                                 "{label} Q[{slot}]: {value:e} vs {expected:e}"
                             );
                         }
@@ -1368,7 +1444,11 @@ fn physical_incidence_matches_reference_stamp_and_history() -> SpiceResult<()> {
                     let expected = transient.s0[state::QS];
                     assert!(
                         (source_charge - expected).abs()
-                            <= 1e-24 + 1e-9 * source_charge.abs().max(expected.abs()),
+                            <= oracle_math::add_product(
+                                1e-24,
+                                1e-9,
+                                source_charge.abs().max(expected.abs())
+                            ),
                         "{label} QS: {source_charge:e} vs {expected:e}"
                     );
                 }
@@ -1381,6 +1461,10 @@ fn physical_incidence_matches_reference_stamp_and_history() -> SpiceResult<()> {
 /// At exact drain/source equality the physical jet must select its channel
 /// orientation from the one-sided trajectory, not the scalar tie-breaker.
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the sided channel and intrinsic charge derivatives share the same orientation boundary and fixture"
+)]
 fn physical_taylor_selects_one_sided_channel_orientation() -> SpiceResult<()> {
     use crate::devices::{Circuit, Limit, ModelContext, TransientTiming};
     use crate::maths::Vector;
@@ -1440,7 +1524,8 @@ fn physical_taylor_selects_one_sided_channel_orientation() -> SpiceResult<()> {
                 let point = dae.evaluate(&sample, time * scale, limit)?;
                 let close = |a: f64, b: f64, absolute: f64, label: &str| {
                     assert!(
-                        (a - b).abs() <= absolute + 3e-7 * a.abs().max(b.abs()),
+                        (a - b).abs()
+                            <= oracle_math::add_product(absolute, 3e-7, a.abs().max(b.abs())),
                         "level=54 capmod={cap} polarity={polarity} side={limit:?} {label}: {a:e} vs {b:e}"
                     );
                 };

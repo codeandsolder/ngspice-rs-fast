@@ -366,11 +366,11 @@ mod tests {
                 assert_eq!(borrowed.kind.name(), token.kind.name());
                 match (borrowed.kind, token.kind) {
                     (TokenKind::Number(left), TokenKind::Number(right)) => {
-                        assert_eq!(left.to_bits(), right.to_bits())
+                        assert_eq!(left.to_bits(), right.to_bits());
                     }
                     (TokenKind::Quoted(left), TokenKind::Quoted(right))
                     | (TokenKind::Expression(left), TokenKind::Expression(right)) => {
-                        assert_eq!(left.as_ref(), right)
+                        assert_eq!(left.as_ref(), right);
                     }
                     _ => {}
                 }

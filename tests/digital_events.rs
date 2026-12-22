@@ -1,5 +1,7 @@
 //! Transactional mixed-signal event tests.
 
+use ngspice_conformance::arithmetic as oracle_math;
+
 use ngspice_rs::analysis::digital::{Engine, Limits, Network};
 use ngspice_rs::devices::code_model::{
     Adc, DFlipFlop, Dac, DelayMode, Delays, Drive, Gate, GateKind, Logic, Strength,
@@ -325,6 +327,10 @@ fn analog_ramp_drives_delayed_inverter_and_slewing_dac() -> SpiceResult<()> {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the companion history and AC pencil must be checked on the same analog code model"
+)]
 fn analog_code_models_share_companion_history_and_ac_pencil() -> SpiceResult<()> {
     use ngspice_rs::analysis::{AnalysisContext, AnalysisInput, companion_transient};
     use ngspice_rs::devices::code_model::analog::{AnalogCodeModel, Dynamics};
@@ -373,19 +379,25 @@ fn analog_code_models_share_companion_history_and_ac_pencil() -> SpiceResult<()>
         .resolve()?;
     let (plot, _) = companion_transient(&mut circuit, &plan, &AnalysisContext::default())?;
     let last = plot.point_count() - 1;
-    let t = plot.value("time", last).unwrap().re;
-    let v = |node| plot.value(node, last).unwrap().re;
-    assert!((v("v(amp)") + 1.5).abs() < 1e-10);
+    let sample_time = plot.value("time", last).unwrap().re;
+    let node_voltage = |node| plot.value(node, last).unwrap().re;
+    assert!((node_voltage("v(amp)") + 1.5).abs() < 1e-10);
     // For a linear ramp of length r followed by a unit step hold, the
     // first-order response is 2 - 2*tau/r*(1-exp(-r/tau))*exp(-(t-r)/tau).
     let tau: f64 = 100e-6;
     let r: f64 = 1e-6;
-    let filtered = 2. + 2. * tau / r * (-r / tau).exp_m1() * (-(t - r) / tau).exp();
-    assert!((v("v(filt)") - filtered).abs() < 2e-4);
+    let filtered = oracle_math::add_product(
+        2.,
+        2. * tau / r * (-r / tau).exp_m1(),
+        (-(sample_time - r) / tau).exp(),
+    );
+    assert!((node_voltage("v(filt)") - filtered).abs() < 2e-4);
     assert!(
-        (v("v(integ)") - (0.1 + 1000. * (t - r / 2.))).abs() < 2e-5,
+        (node_voltage("v(integ)") - (oracle_math::add_product(0.1, 1000., sample_time - r / 2.)))
+            .abs()
+            < 2e-5,
         "actual integrator voltage {}",
-        v("v(integ)")
+        node_voltage("v(integ)")
     );
     let ac = circuit.linear_system_with_context(&ModelContext::default())?;
     for (name, node, a, e) in [
@@ -410,15 +422,29 @@ fn analog_code_models_share_companion_history_and_ac_pencil() -> SpiceResult<()>
         AnalysisInput::with_arguments(AnalysisKind::Ac, ["lin", "3", "100", "10000"]).resolve()?;
     let response = ac_plan.run(&mut circuit, &AnalysisContext::default())?;
     for row in 0..response.point_count() {
-        let w = std::f64::consts::TAU * response.value("frequency", row).unwrap().re;
-        let x = w * tau;
+        let angular_frequency =
+            std::f64::consts::TAU * response.value("frequency", row).unwrap().re;
+        let normalized_frequency = angular_frequency * tau;
         let gain = response.value("v(amp)", row).unwrap();
         let filter = response.value("v(filt)", row).unwrap();
         let integral = response.value("v(integ)", row).unwrap();
         assert!((gain.re + 2.).abs() < 1e-10 && gain.im.abs() < 1e-10);
-        assert!((filter.re - 2. / (1. + x * x)).abs() < 1e-10);
-        assert!((filter.im + 2. * x / (1. + x * x)).abs() < 1e-10);
-        assert!(integral.re.abs() < 1e-10 && (integral.im + 1000. / w).abs() < 1e-10);
+        assert!(
+            (filter.re
+                - 2. / (oracle_math::add_product(1., normalized_frequency, normalized_frequency)))
+            .abs()
+                < 1e-10
+        );
+        assert!(
+            (filter.im
+                + 2. * normalized_frequency
+                    / (oracle_math::add_product(1., normalized_frequency, normalized_frequency)))
+            .abs()
+                < 1e-10
+        );
+        assert!(
+            integral.re.abs() < 1e-10 && (integral.im + 1000. / angular_frequency).abs() < 1e-10
+        );
     }
     Ok(())
 }
@@ -493,7 +519,7 @@ fn mixed_schmitt_feedback_oscillates_with_physical_delays() -> SpiceResult<()> {
     // RC rises from zero to 2 V with a 3 V asymptote. Later half-cycles
     // traverse the Schmitt band with finite bridge propagation and slew.
     assert!(
-        (transitions[0] - (100e-6 * 3_f64.ln() + 1.5e-6)).abs() < 100e-9,
+        (transitions[0] - (oracle_math::product_add(100e-6, 3_f64.ln(), 1.5e-6))).abs() < 100e-9,
         "{transitions:?}"
     );
     for pair in transitions.windows(2) {

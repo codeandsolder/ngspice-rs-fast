@@ -317,7 +317,10 @@ fn the_analysis_word_may_carry_its_dot_and_only_two_card_names_are_known() {
 #[test]
 fn a_body_local_measure_card_is_retained_until_expansion() {
     let parsed = parse(".subckt s a b\nr1 a b 1k\n.measure tran x max v(a)\n.ends\n").unwrap();
-    assert!(parsed.measurements.is_empty());
+    assert_eq!(
+        parsed.measurements,
+        [] as [ngspice_rs::netlist::ast::MeasureCard; 0]
+    );
     assert_eq!(parsed.netlist.subcircuits[0].measurements.len(), 1);
     let written = write_netlist(&parsed.netlist).unwrap();
     let reparsed = Parser::new()
