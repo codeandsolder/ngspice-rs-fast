@@ -60,7 +60,7 @@ jobs:
           ref: ${{ github.event_name == 'workflow_dispatch' && env.TAG != '' && format('refs/tags/{0}', env.TAG) || github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: codeandsolder/ci-workflows/.github/actions/cargo-release-quarantine@dafd25b8f22a009dd91cb91551ce9ce513e8bbf0 # ci-release
+      - uses: codeandsolder/ci-workflows/.github/actions/cargo-release-quarantine@736961f4e98ba796ae0d317296476434da4c1db8 # ci-release
         with:
           base-ref: refs/remotes/origin/${{ github.event.repository.default_branch }}
           hours: "72"
@@ -100,7 +100,7 @@ jobs:
 
       - name: Resolve quarantined repository compiler
         id: compiler
-        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@dafd25b8f22a009dd91cb91551ce9ce513e8bbf0 # ci-release
+        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@736961f4e98ba796ae0d317296476434da4c1db8 # ci-release
 
       - name: Install pinned nightly Rust
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -109,7 +109,7 @@ jobs:
           targets: ${{ matrix.target }}
 
       - name: Setup mandatory sccache
-        uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@dafd25b8f22a009dd91cb91551ce9ce513e8bbf0 # ci-release
+        uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@736961f4e98ba796ae0d317296476434da4c1db8 # ci-release
         with:
           rust-toolchain: ${{ steps.compiler.outputs.channel }}
           rustflags: ${{ startsWith(matrix.target, 'x86_64-') && '-C target-cpu=x86-64-v2' || '' }}
@@ -157,7 +157,7 @@ jobs:
 
       - name: Finalize mandatory sccache
         if: always()
-        uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@dafd25b8f22a009dd91cb91551ce9ce513e8bbf0 # ci-release
+        uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@736961f4e98ba796ae0d317296476434da4c1db8 # ci-release
 
   release:
     name: Attach to GitHub release
