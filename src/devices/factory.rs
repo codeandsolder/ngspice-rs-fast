@@ -110,10 +110,10 @@ pub(super) fn instantiate_with_models(
     let Some(model) = models.resolve(instance)? else {
         return instantiate(instance, nodes, context);
     };
-    instantiate_resolved(instance, nodes, models, context, preparation, &model)
+    instantiate_backend(instance, nodes, models, context, preparation, &model)
 }
 
-fn instantiate_resolved(
+fn instantiate_backend(
     instance: &DeviceInstance,
     nodes: &mut NodeAppend<'_>,
     models: &crate::devices::models::ModelResolver<'_>,
@@ -196,7 +196,10 @@ fn instantiate_resolved(
         ModelBackend::RationalTransfer
         | ModelBackend::FrequencyTransfer
         | ModelBackend::LogicEvent
+        | ModelBackend::LogicConstant
+        | ModelBackend::LogicRange
         | ModelBackend::LogicVoltage
+        | ModelBackend::LogicConductance
         | ModelBackend::TimedSwitch
         | ModelBackend::ResistorLadder
         | ModelBackend::ComplementaryDriver

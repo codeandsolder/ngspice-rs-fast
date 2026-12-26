@@ -1,0 +1,21 @@
+Explicit analog and digital interface witness
+V1 1 0 PWL(0 0 10.1ns 0 20.1ns 5 30.1ns 5 40.1ns 0 50ns 0)
+V2 3 0 5
+O1 1 0 recv DGTLNET=d io
+.model recv DOUTPUT(S0NAME="0" S0VLO=-1 S0VHI=1.5
++ S1NAME="1" S1VLO=2.5 S1VHI=6 SXNAME="X" RLOAD=30k CLOAD=2p)
+.model io UIO()
+.model t UGATE(TPLHTY=1ns TPHLTY=1ns)
+U1 BUF $G_DPWR $G_DGND d q t io
+N1 2 0 3 drv DGTLNET=q io
+.model drv DINPUT(S0NAME="0" S0RLO=10 S0RHI=1Meg S0TSW=2ns
++ S1NAME="1" S1RLO=1Meg S1RHI=20 S1TSW=3ns
++ S2NAME="X" S2RLO=100 S2RHI=100 S2TSW=1ns
++ S3NAME="R" S3RLO=100 S3RHI=20 S3TSW=1ns
++ S4NAME="F" S4RLO=10 S4RHI=100 S4TSW=1ns
++ S5NAME="Z" S5RLO=1Meg S5RHI=1Meg S5TSW=1ns CLO=1p CHI=2p)
+R1 2 0 1k
+.options DIGFREQ=1e9 DIGERRLIMIT=0 NUMDGT=8
+.tran 0.1ns 50ns 0 0.00005ns
+.print tran V(1) V(2) I(V1) D(d) D(q)
+.end

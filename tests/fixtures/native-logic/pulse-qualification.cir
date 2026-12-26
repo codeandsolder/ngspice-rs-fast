@@ -1,0 +1,28 @@
+PSpice explicit pulse width rejection
+V1 1 0 5
+R1 1 0 1k
+Udata STIM(1,1) $G_DPWR $G_DGND data io1
++ 0ns 0
++ 10ns 1
++ 11ns 0
++ 30ns 1
++ 32ns 0
++ 50ns 1
++ 53ns 0
++ 70ns 1
++ 74ns 0
++ 90ns 1
++ 95ns 0
+Ub BUF $G_DPWR $G_DGND data q tb io2
+Ui INV $G_DPWR $G_DGND data qi tb io2
+U0 BUF $G_DPWR $G_DGND data q0 tb io0
+Uasym BUF $G_DPWR $G_DGND data qa ta io2
+.MODEL tb UGATE(TPLHTY=4ns TPHLTY=4ns)
+.MODEL ta UGATE(TPLHTY=4ns TPHLTY=1ns)
+.MODEL io1 UIO()
+.MODEL io2 UIO(TPWRT=2ns)
+.MODEL io0 UIO(TPWRT=0ns)
+.OPTIONS DIGINITSTATE=0 DIGERRLIMIT=100 DIGMNTYMX=2
+.TRAN 0.5ns 110ns
+.PRINT TRAN D(data) D(q) D(qi) D(q0) D(qa)
+.END

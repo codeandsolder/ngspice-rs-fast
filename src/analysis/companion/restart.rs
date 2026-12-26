@@ -2,8 +2,8 @@
 //! epoch. Pre-event charge differences cannot estimate the right-hand germ.
 
 use super::{
-    AttemptedStep, Boundary, Driver, NextStep, Order, ReadyStep, StepDecision, Tolerances, Trial,
-    failure,
+    AttemptedStep, Boundary, CompanionRetry, Driver, NextStep, Order, ReadyStep, StepDecision,
+    Tolerances, Trial, failure,
 };
 use crate::devices::{Forcing, TrialState};
 use crate::maths::Vector;
@@ -19,6 +19,10 @@ pub(super) enum RestartProbe {
     },
     Retry {
         next: NextStep,
+        last: Vector,
+    },
+    Sample {
+        at: Real,
         last: Vector,
     },
 }
@@ -141,7 +145,18 @@ impl Driver<'_> {
         self.stats.device_event_trial_probes += self.event_devices.len();
         let mixed = self.mixed_retry(&attempt, &x)?;
         let device = self.device_retry(&attempt, &x, &mut state)?;
-        if let Some(next) = mixed
+        let mixed_step = match mixed {
+            Some(CompanionRetry::Mixed(next)) => Some(next),
+            Some(CompanionRetry::MixedSample(at)) => {
+                if device.is_none_or(|next| at - start <= next.delta) {
+                    return Ok(RestartProbe::Sample { at, last: x });
+                }
+                None
+            }
+            None => None,
+            _ => return Err(failure("invalid mixed receiver retry")),
+        };
+        if let Some(next) = mixed_step
             .into_iter()
             .chain(device)
             .min_by(|a, b| a.delta.total_cmp(&b.delta))

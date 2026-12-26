@@ -82,7 +82,7 @@ fn four_states_round_trip_and_time_scale_preserves_causality() -> SpiceResult<()
         assert_eq!(Bit::from_drive(bit.drive()), bit);
         assert_eq!(Bit::decode(bit as u8)?, bit);
     }
-    assert_eq!(Bit::Z.drive().strength, Strength::HighImpedance);
+    assert_eq!(Bit::Z.drive().strength, Strength::HIGH_IMPEDANCE);
     assert!(Bit::decode(4).is_err());
     for precision in -15..=0 {
         let scale = TimeScale::new(precision)?;
@@ -422,10 +422,33 @@ architecture rtl of logic_bus is begin b <= a; end;").unwrap();
     Ok(())
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "analog and digital event scheduling is checked within one mixed-signal simulation and event trace"
-)]
+fn attach_rotating_registers(
+    network: &mut Network,
+    clock: ngspice_rs::analysis::digital::NetId,
+    register_count: usize,
+) -> SpiceResult<Vec<ngspice_rs::analysis::digital::NetId>> {
+    use ngspice_rs::devices::code_model::{DFlipFlop, DelayMode, Delays};
+    let registers: Vec<_> = (0..register_count).map(|_| network.add_net()).collect();
+    for (i, &output) in registers.iter().enumerate() {
+        let complement = network.add_net();
+        let predecessor = registers[(i + register_count - 1) % register_count];
+        network.add_model(
+            DFlipFlop {
+                initial: if i.is_multiple_of(2) {
+                    Logic::One
+                } else {
+                    Logic::Zero
+                },
+                delays: Delays::new(0., 0.)?,
+                mode: DelayMode::Transport,
+            },
+            &[predecessor, clock],
+            &[output, complement],
+        )?;
+    }
+    Ok(registers)
+}
+
 fn run_mixed_filter(
     simulator: impl Fn() -> SpiceResult<ReplaySimulator>,
     precision: i32,
@@ -435,7 +458,7 @@ fn run_mixed_filter(
     use ngspice_rs::analysis::digital::{AdcBinding, MixedSignal};
     use ngspice_rs::analysis::{AnalysisContext, AnalysisInput, mixed_signal_transient};
     use ngspice_rs::devices::Circuit;
-    use ngspice_rs::devices::code_model::{Adc, DFlipFlop, Dac, DacConfig, DelayMode, Delays};
+    use ngspice_rs::devices::code_model::{Adc, Dac, DacConfig, DelayMode, Delays};
     use ngspice_rs::netlist::{Parser, source::parse_deck_text};
     use ngspice_rs::primitives::{AnalysisKind, NodeId};
 
@@ -459,24 +482,7 @@ fn run_mixed_filter(
             &[input],
             &[filtered, clock],
         )?;
-        let registers: Vec<_> = (0..register_count).map(|_| network.add_net()).collect();
-        for (i, &output) in registers.iter().enumerate() {
-            let complement = network.add_net();
-            let predecessor = registers[(i + register_count - 1) % register_count];
-            network.add_model(
-                DFlipFlop {
-                    initial: if i.is_multiple_of(2) {
-                        Logic::One
-                    } else {
-                        Logic::Zero
-                    },
-                    delays: Delays::new(0., 0.)?,
-                    mode: DelayMode::Transport,
-                },
-                &[predecessor, clock],
-                &[output, complement],
-            )?;
-        }
+        let registers = attach_rotating_registers(&mut network, clock, register_count)?;
         let mut mixed = MixedSignal::new(Engine::new(network, Limits::default())?);
         mixed.add_adc(AdcBinding {
             terminals: [input_node, NodeId::GROUND],

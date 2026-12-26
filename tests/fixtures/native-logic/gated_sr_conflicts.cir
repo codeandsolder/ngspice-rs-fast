@@ -1,0 +1,48 @@
+PSpice gated SR conflict release and async precedence
+V1 1 0 5
+R1 1 0 1k
+Uset STIM(1,1) $G_DPWR $G_DGND set io1
++ 0ns 0
++ 10ns 1
++ 20ns 0
++ 30ns 1
++ 40ns 0
++ 50ns 1
++ 60ns 0
++ 80ns 1
++ 100ns 0
+Ureset STIM(1,1) $G_DPWR $G_DGND reset io1
++ 0ns 0
++ 10ns 1
++ 20ns 0
++ 35ns 1
++ 45ns 0
++ 50ns 1
++ 65ns 0
++ 80ns 1
++ 105ns 0
+Ugate STIM(1,1) $G_DPWR $G_DGND gate io1
++ 0ns 1
++ 55ns 0
++ 70ns 1
++ 85ns 0
++ 110ns 1
+Upreset STIM(1,1) $G_DPWR $G_DGND preset io1
++ 0ns 1
++ 115ns 0
++ 125ns 1
++ 135ns 0
++ 145ns 1
+Uclear STIM(1,1) $G_DPWR $G_DGND clear io1
++ 0ns 1
++ 115ns 0
++ 125ns 1
++ 135ns 0
++ 140ns 1
+Uchk SRFF(1) $G_DPWR $G_DGND preset clear gate set reset q qb tm io1
+.MODEL io1 UIO()
+.MODEL tm UGFF(TPDQLHTY=2ns TPDQHLTY=3ns TPGQLHTY=4ns TPGQHLTY=5ns TPPCQLHTY=6ns TPPCQHLTY=7ns)
+.OPTIONS DIGINITSTATE=0 DIGERRLIMIT=100 DIGMNTYMX=2
+.TRAN 1ns 160ns
+.PRINT TRAN D(set) D(reset) D(gate) D(preset) D(clear) D(q) D(qb)
+.END
