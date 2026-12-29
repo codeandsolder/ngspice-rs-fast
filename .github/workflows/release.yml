@@ -80,15 +80,15 @@ jobs:
       matrix:
         include:
           - target: x86_64-unknown-linux-musl
-            runner: ubuntu-24.04
+            runner: ubuntu-26.04 # renovate: github-runner
           - target: aarch64-unknown-linux-musl
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-26.04-arm # renovate: github-runner
           - target: x86_64-apple-darwin
-            runner: macos-15-intel
+            runner: macos-26-intel # renovate: github-runner
           - target: aarch64-apple-darwin
-            runner: macos-15
+            runner: macos-26 # renovate: github-runner
           - target: x86_64-pc-windows-msvc
-            runner: windows-2025
+            runner: windows-2025 # renovate: github-runner
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     steps:
