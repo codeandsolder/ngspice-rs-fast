@@ -1,6 +1,8 @@
 //! Bind source retention requests to the native output-selection contract.
 
-use model_analysis_plan::{AnalysisDialect, Directive, Disposition, PlanEntry};
+use model_analysis_plan::{
+    AnalysisDialect, Directive, Disposition, PlanEntry, retention::RetentionSelector,
+};
 use model_preprocess_command::{Resource, WorkBudget};
 
 use super::{at, location};
@@ -45,25 +47,19 @@ pub(super) fn bind(entry: &PlanEntry, auto_gnd: bool, work: &WorkBudget) -> Spic
             "source retention requires lexical occurrence binding",
         ));
     }
-    let Directive::Observation { arguments } = &entry.directive else {
-        return Err(at(entry, "expected source retention declaration"));
+    // The pinned producer's plan validation already checks the typed selectors
+    // against the original statement, including their order. Bind only the
+    // exact voltage-name subset supported by this solver.
+    let Directive::Retention { intent } = &entry.directive else {
+        return Err(at(entry, "expected typed source retention declaration"));
     };
-    if model_analysis_plan::arguments(&entry.statement)
-        .map_err(|error| at(entry, error.to_string()))?
-        != *arguments
-    {
-        return Err(at(
-            entry,
-            "prepared retention declaration identity mismatch",
-        ));
-    }
-    if arguments.is_empty() {
-        return Err(at(entry, ".KEEP requires a signal specification"));
-    }
     for (resource, amount) in [
         (Resource::EmittedBytes, entry.statement.len()),
-        (Resource::EvaluationSteps, arguments.len()),
-        (Resource::GeneratedNodes, arguments.len().saturating_add(1)),
+        (Resource::EvaluationSteps, intent.selectors.len()),
+        (
+            Resource::GeneratedNodes,
+            intent.selectors.len().saturating_add(1),
+        ),
     ] {
         work.charge(resource, amount)
             .map_err(|error| at(entry, error.to_string()))?;
@@ -73,18 +69,16 @@ pub(super) fn bind(entry: &PlanEntry, auto_gnd: bool, work: &WorkBudget) -> Spic
         vector: RequestedVector::All,
         location: location.clone(),
     }];
-    for signal in arguments {
+    for selector in &intent.selectors {
+        let RetentionSelector::Signal { name: signal } = selector else {
+            return Err(at(entry, ".KEEP requires an exact voltage signal name"));
+        };
         let canonical = signal.to_ascii_lowercase();
-        let group = canonical
-            .rsplit('.')
-            .next()
-            .is_some_and(|tail| matches!(tail, "*v" | "*i" | "*d" | "**v" | "**i" | "**d"));
         if signal.is_empty()
             || signal.starts_with(['/', '^', '\'', '"'])
             || signal
                 .chars()
                 .any(|ch| ch.is_whitespace() || ch.is_control() || ch == '#')
-            || group
         {
             return Err(at(
                 entry,

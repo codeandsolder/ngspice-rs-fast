@@ -502,19 +502,21 @@ fn simetrix_keep_is_additive_and_resolves_named_voltage_identity() -> anyhow::Re
 #[test]
 fn simetrix_keep_rejects_unbound_and_unqualified_signals() -> anyhow::Result<()> {
     let deck = "Divider\nV1 in 0 2\nR1 in out 1k\nR2 out 0 1k\n.op\n";
-    for keep in [
-        ".KEEP absent",
-        ".KEEP /INTERNAL",
-        ".KEEP ^out*",
-        ".KEEP R1#P",
+    for (keep, expected) in [
+        (".KEEP absent", "unbound source retention voltage"),
+        (".KEEP /INTERNAL", "exact voltage signal name"),
+        (".KEEP ^out*", "exact voltage signal name"),
+        (".KEEP out *V", "exact voltage signal name"),
+        (".KEEP X1.**I", "exact voltage signal name"),
+        (".KEEP R1#P", "unqualified .KEEP signal"),
     ] {
         let (_dir, _, directory) =
             produced(InputFormat::SimetrixDeck, &format!("{deck}{keep}\n.end\n"))?;
         let output = directory.with_extension("raw");
-        assert!(
-            run_bundle(&directory, &output, true, Some(RawFormat::Ascii), None).is_err(),
-            "{keep}"
-        );
+        let error = run_bundle(&directory, &output, true, Some(RawFormat::Ascii), None)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(expected), "{keep}: {error}");
         assert!(!output.exists(), "{keep}");
     }
     Ok(())

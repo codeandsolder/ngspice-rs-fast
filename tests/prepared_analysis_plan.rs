@@ -1168,24 +1168,33 @@ fn candidate_frontend_observations_and_scope_are_not_nominal() -> anyhow::Result
 
 #[test]
 fn simetrix_retention_cannot_be_forged_in_prepared_plan() -> anyhow::Result<()> {
-    use model_analysis_plan::{Directive, Disposition};
+    use model_analysis_plan::{Directive, Disposition, retention::RetentionIntent};
     let (_dir, bundle, netlist) = produce(
         "Divider\nV1 in 0 2\nR1 in out 1k\nR2 out 0 1k\n.KEEP out\n.op\n.end\n",
         InputFormat::SimetrixDeck,
     )?;
-    for forged_disposition in [false, true] {
+    // Neither legacy observation arguments nor an authentic-looking typed
+    // intent for a different signal may override ".KEEP out".
+    let forged = [
+        Some(Directive::Observation {
+            arguments: vec!["out".to_owned()],
+        }),
+        Some(Directive::Retention {
+            intent: RetentionIntent::parse(".KEEP in")?,
+        }),
+        None,
+    ];
+    for directive in forged {
         let mut source = bundle.analysis_plan.clone().unwrap();
         let keep = source
             .entries
             .iter_mut()
             .find(|entry| entry.command == ".KEEP")
             .unwrap();
-        if forged_disposition {
-            keep.disposition = Disposition::Metadata;
+        if let Some(directive) = directive {
+            keep.directive = directive;
         } else {
-            keep.directive = Directive::Observation {
-                arguments: vec!["in".to_owned()],
-            };
+            keep.disposition = Disposition::Metadata;
         }
         let work = WorkBudget::default();
         let result = PreparedAnalysisPlan::bind(
