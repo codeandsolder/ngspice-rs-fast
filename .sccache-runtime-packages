@@ -1,5 +1,6 @@
 # Independent ngspice 47 reference and native model tooling
 codeandsolder-ngspice47 sha256:d8673acd463eb147370d53f78612526adb5d77e2991c4492115997928c24e31d https://github.com/codeandsolder/ngspice/releases/download/ci-ngspice47-debian13-x86_64-r1/codeandsolder-ngspice47_47-1_amd64.deb
+codeandsolder-ngspice47-logic sha256:cea77a3a3f9bedee10160e5d6ef6e1b037ef6e681026bb65268308f7c7019f9a https://github.com/codeandsolder/ngspice-rs-preprocess/releases/download/reference-logic-ngspice47-0374e15580b40436-cea77a3a3f9bedee/codeandsolder-ngspice47-logic.deb
 flex
 bison
 ripgrep
