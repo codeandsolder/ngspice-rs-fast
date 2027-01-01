@@ -15,4 +15,4 @@ permissions:
 
 jobs:
   validate:
-    uses: codeandsolder/ci-workflows/.github/workflows/workflow-concurrency.yml@f395e48a375647bb61cdd62bcee73727d4fdfd81 # ci-release
+    uses: codeandsolder/ci-workflows/.github/workflows/workflow-concurrency.yml@776388c07458fc5dfa2f1b8e4fe837cf018fcfd7 # ci-release
