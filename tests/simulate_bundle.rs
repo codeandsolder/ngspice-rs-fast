@@ -548,7 +548,10 @@ fn simetrix_graph_measurements_follow_analysis_and_index_order() -> anyhow::Resu
         produced(InputFormat::SimetrixDeck, &format!("{deck}{graph}.end\n"))?;
     let (report, actual) = run(&directory)?;
     assert_eq!(report.plots.len(), 2);
-    assert!(report.plots[0].measurements.is_empty());
+    assert_eq!(
+        report.plots[0].measurements,
+        [] as [ngspice_rs::analysis::Measurement; 0]
+    );
     let results = &report.plots[1].measurements;
     assert_eq!(
         results
@@ -579,7 +582,10 @@ fn simetrix_graph_fixed_probe_is_inactive_only_for_inapplicable_analysis() -> an
         &format!("{deck}{graph}.op\n.end\n"),
     )?;
     let (report, raw) = run(&directory)?;
-    assert!(report.plots[0].measurements.is_empty());
+    assert_eq!(
+        report.plots[0].measurements,
+        [] as [ngspice_rs::analysis::Measurement; 0]
+    );
     close(raw.plots[0].plot.value("v(out)", 0).unwrap().re, 1., 1e-10);
     let (_dir, _, directory) = produced(
         InputFormat::SimetrixDeck,
