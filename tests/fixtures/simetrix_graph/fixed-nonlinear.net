@@ -1,0 +1,14 @@
+Nonlinear fixed probe reduction witness
+V1 in 0 0
+R1 in out 1k
+R2 out 0 1k
+.dc V1 0 4 1
+.GRAPH ":out*:out" Curvelabel="FixedMax" analysis=dc userid=ProbeMax. MeasureSpec="Maximum|0|0|0|0"
+.GRAPH ":out*:out" Curvelabel="FixedMin" analysis=dc userid=ProbeMin. MeasureSpec="Minimum|0|0|0|0"
+.GRAPH ":out*:out" Curvelabel="FixedMean" analysis=dc userid=ProbeMean. MeasureSpec="Mean|0|0|0|0"
+.GRAPH ":out*:out" Curvelabel="FixedRange" analysis=dc userid=ProbeRange. MeasureSpec="Peak\sTo\sPeak|0|0|0|0"
+.post_process probe_measure ProbeMean. Mean|0|0|0|0
+.post_process probe_measure ProbeMax. Maximum|0|0|0|0
+.post_process probe_measure ProbeRange. Peak\sTo\sPeak|0|0|0|0
+.post_process probe_measure ProbeMin. Minimum|0|0|0|0
+.end

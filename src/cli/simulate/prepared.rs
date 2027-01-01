@@ -397,7 +397,15 @@ fn execute(
         for plot in result.plots {
             sink.complete(plot)?;
         }
-        sink.finish()
+        sink.finish()?;
+        if !result.graph_measurements.is_empty() {
+            let report = plots
+                .last_mut()
+                .ok_or_else(|| unsupported("missing graph measurement report"))?;
+            report.measurements.extend(result.graph_measurements);
+            report.measured = Some(crate::analysis::measure::to_text(&report.measurements));
+        }
+        Ok(())
     })?;
     let (format, writer) = transaction
         .ok_or_else(|| SpiceError::circuit("prepared plan produced no analysis results"))?;
