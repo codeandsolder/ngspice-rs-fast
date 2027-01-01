@@ -18,7 +18,9 @@ use crate::{
     },
     netlist::{
         ParsedDeck, Parser,
-        ast::{FourierCard, MeasureCard, Netlist, OutputCards, ScopedCardKind, Subcircuit},
+        ast::{
+            FourierCard, MeasureCard, Netlist, OutputCards, SaveCard, ScopedCardKind, Subcircuit,
+        },
         elaborate::literalize_with,
         eval::EvalBudget,
         source::{Deck, LogicalLine},
@@ -35,6 +37,8 @@ pub struct PreparedOutput {
     pub measurements: Vec<MeasureCard>,
     /// Native Fourier requests resolved in the candidate's scalar scope.
     pub fourier: Vec<FourierCard>,
+    // Root source retention applies to the actual expanded circuit.
+    retention: Vec<SaveCard>,
 }
 
 fn has_frontend(definition: &Subcircuit) -> bool {
@@ -50,6 +54,7 @@ pub(super) fn source_frontend(entry: &PlanEntry) -> bool {
     matches!(&entry.directive, Directive::Measurement { .. })
         || matches!(&entry.directive, Directive::Observation { .. }
             if matches!(entry.command.as_str(), ".SAVE" | ".PRINT" | ".PLOT" | ".FOUR" | ".MEAS" | ".MEASURE"))
+        || super::retention::is_retention(entry)
 }
 
 fn statement(entry: &PlanEntry, kinds: &BTreeSet<AnalysisKind>) -> SpiceResult<String> {
@@ -167,6 +172,7 @@ impl PreparedOutput {
             output: parsed.output,
             measurements: parsed.measurements,
             fourier: parsed.fourier,
+            retention: Vec::new(),
         };
         // A producer can retain native SAVE cards in the electrical deck.
         // Match their typed vector requests one-to-one, not their generated
@@ -174,6 +180,14 @@ impl PreparedOutput {
         let retained_saves = frontend.output.saves.len();
         let mut retained = 0;
         for entry in &plan.entries {
+            if super::retention::is_retention(entry) {
+                frontend.retention.push(super::retention::bind(
+                    entry,
+                    parsed.netlist.auto_gnd,
+                    work,
+                )?);
+                continue;
+            }
             if entry.disposition != Disposition::RequiresBinding || !source_frontend(entry) {
                 continue;
             }
@@ -264,6 +278,7 @@ impl PreparedOutput {
                 output: expanded.output,
                 measurements: expanded.measurements,
                 fourier: expanded.fourier,
+                retention: self.retention.clone(),
             }
         } else {
             self.clone()
@@ -314,10 +329,11 @@ impl PreparedOutput {
     }
 
     pub(super) fn bind_observations(
-        &self,
+        &mut self,
         circuit: &mut Circuit,
         kind: AnalysisKind,
     ) -> SpiceResult<()> {
+        super::retention::append(circuit, &mut self.output.saves, &mut self.retention)?;
         observations::prepare(
             circuit,
             kind,

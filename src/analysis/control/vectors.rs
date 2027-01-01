@@ -4,7 +4,7 @@
 //! Spectra share reusable exact-length Fourier and window plans.
 
 use crate::analysis::fourier_resample::PolynomialPlan;
-use crate::analysis::ordered_samples::OrderedAxis;
+use crate::analysis::ordered_samples::{OrderedAxis, PhaseUnwrapper};
 use crate::analysis::spectrum::{
     SpectrumLayout, SpectrumLength, SpectrumNormalization, SpectrumPlan, SpectrumSettings,
 };
@@ -368,6 +368,7 @@ enum Unary {
     Magnitude,
     Decibels,
     Phase,
+    PhaseDegrees,
     RealPart,
     ImaginaryPart,
     RealFunction(Function),
@@ -380,6 +381,7 @@ impl Unary {
             Self::Magnitude => value.magnitude(),
             Self::Decibels => 20. * value.magnitude().log10(),
             Self::Phase => value.phase(),
+            Self::PhaseDegrees => value.phase().to_degrees(),
             Self::RealPart => value.re,
             Self::ImaginaryPart => value.im,
             Self::RealFunction(function) if value.is_real() => match function {
@@ -415,23 +417,29 @@ enum VectorOp {
     Constant(Complex),
     Column(usize),
     Unary(Unary),
+    ContinuousPhase {
+        unwrap: PhaseUnwrapper,
+        degrees: bool,
+    },
     Binary(BinaryOp),
 }
 
-struct VectorCompiler<'a, F> {
+struct VectorCompiler<'a, F, C> {
     plot: &'a Plot,
     root: &'a ParameterExpression,
     scalar: F,
+    column: C,
+    semantics: VectorSemantics,
     code: Vec<VectorOp>,
     uses_vector: bool,
 }
 
-impl<F: Fn(&str) -> Option<Real>> VectorCompiler<'_, F> {
+impl<F: Fn(&str) -> Option<Real>, C: Fn(&str) -> Option<usize>> VectorCompiler<'_, F, C> {
     fn is_vector(&self, node: &Expr) -> bool {
         match &node.kind {
             ExprKind::Number { .. } => false,
             ExprKind::Identifier(name) => {
-                (self.scalar)(name).is_none() && self.plot.schema().named(name).is_some()
+                (self.scalar)(name).is_none() && (self.column)(name).is_some()
             }
             ExprKind::Unary { operand, .. } | ExprKind::Group(operand) => self.is_vector(operand),
             ExprKind::Binary { lhs, rhs, .. } => self.is_vector(lhs) || self.is_vector(rhs),
@@ -450,7 +458,7 @@ impl<F: Fn(&str) -> Option<Real>> VectorCompiler<'_, F> {
         }
     }
 
-    fn probe(&mut self, argument: &Expr, voltage: bool) -> SpiceResult<()> {
+    fn probe(&mut self, argument: &Expr, voltage: bool) -> SpiceResult<bool> {
         let name = probe_name(self.root, argument)?;
         let schema = self.plot.schema();
         let index = if voltage {
@@ -458,42 +466,34 @@ impl<F: Fn(&str) -> Option<Real>> VectorCompiler<'_, F> {
         } else {
             schema.current(name)
         };
-        if let Some(index) = index {
+        let real = if let Some(index) = index {
             self.code.push(VectorOp::Column(index));
+            self.plot.variables()[index].is_real
         } else if voltage && name == "0" {
             self.code.push(VectorOp::Constant(Complex::ZERO));
+            true
         } else {
             return Err(failure(format!("unknown vector probe {name}")));
-        }
+        };
         self.uses_vector = true;
-        Ok(())
+        Ok(real)
     }
 
-    fn call(&mut self, name: &str, arguments: &[Expr]) -> SpiceResult<()> {
+    fn call(&mut self, name: &str, arguments: &[Expr]) -> SpiceResult<bool> {
         match (name, arguments) {
             ("v", [node]) => self.probe(node, true),
             ("v", [positive, negative]) => {
-                self.probe(positive, true)?;
-                self.probe(negative, true)?;
+                let positive_real = self.probe(positive, true)?;
+                let negative_real = self.probe(negative, true)?;
                 self.code.push(VectorOp::Binary(BinaryOp::Sub));
-                Ok(())
+                Ok(positive_real && negative_real)
             }
             ("i", [device]) => self.probe(device, false),
             (_, [argument]) => {
-                let operation =
-                    match name {
-                        "mag" | "abs" => Unary::Magnitude,
-                        "db" => Unary::Decibels,
-                        "ph" | "phase" => Unary::Phase,
-                        "real" => Unary::RealPart,
-                        "imag" => Unary::ImaginaryPart,
-                        _ => Unary::RealFunction(Function::from_name(name).ok_or_else(|| {
-                            failure(format!("unsupported vector function {name}"))
-                        })?),
-                    };
+                let operation = self.unary_operation(name)?;
                 self.compile(argument)?;
-                self.code.push(VectorOp::Unary(operation));
-                Ok(())
+                self.code.push(operation);
+                Ok(true)
             }
             _ => Err(failure(format!(
                 "unsupported vector call {name} or argument count"
@@ -501,27 +501,59 @@ impl<F: Fn(&str) -> Option<Real>> VectorCompiler<'_, F> {
         }
     }
 
-    fn compile(&mut self, node: &Expr) -> SpiceResult<()> {
-        match &node.kind {
+    fn unary_operation(&self, name: &str) -> SpiceResult<VectorOp> {
+        if self.semantics == VectorSemantics::Simetrix {
+            match name {
+                "ph" | "phase" | "phase_rad" => {
+                    return Ok(VectorOp::ContinuousPhase {
+                        unwrap: PhaseUnwrapper::new(),
+                        degrees: name != "phase_rad",
+                    });
+                }
+                "arg" => return Ok(VectorOp::Unary(Unary::PhaseDegrees)),
+                "arg_rad" => return Ok(VectorOp::Unary(Unary::Phase)),
+                "magnitude" => return Ok(VectorOp::Unary(Unary::Magnitude)),
+                "re" => return Ok(VectorOp::Unary(Unary::RealPart)),
+                "im" => return Ok(VectorOp::Unary(Unary::ImaginaryPart)),
+                _ => {}
+            }
+        }
+        let unary = match name {
+            "mag" | "abs" => Unary::Magnitude,
+            "db" => Unary::Decibels,
+            "ph" | "phase" => Unary::Phase,
+            "real" => Unary::RealPart,
+            "imag" => Unary::ImaginaryPart,
+            _ => Unary::RealFunction(
+                Function::from_name(name)
+                    .ok_or_else(|| failure(format!("unsupported vector function {name}")))?,
+            ),
+        };
+        Ok(VectorOp::Unary(unary))
+    }
+
+    fn compile(&mut self, node: &Expr) -> SpiceResult<bool> {
+        Ok(match &node.kind {
             ExprKind::Number { value, .. } => {
                 self.code.push(VectorOp::Constant(Complex::real(*value)));
+                true
             }
             ExprKind::Identifier(name) => {
                 if let Some(value) = (self.scalar)(name) {
                     self.code.push(VectorOp::Constant(Complex::real(value)));
+                    true
                 } else {
-                    let column = self
-                        .plot
-                        .schema()
-                        .named(name)
+                    let column = (self.column)(name)
+                        .filter(|&index| index < self.plot.variable_count())
                         .ok_or_else(|| failure(format!("unknown scalar or vector {name}")))?;
                     self.code.push(VectorOp::Column(column));
                     self.uses_vector = true;
+                    self.plot.variables()[column].is_real
                 }
             }
             ExprKind::Group(operand) => self.compile(operand)?,
             ExprKind::Unary { op, operand } => {
-                self.compile(operand)?;
+                let real = self.compile(operand)?;
                 match op {
                     UnaryOp::Plus => {}
                     UnaryOp::Minus => self.code.push(VectorOp::Unary(Unary::Negate)),
@@ -529,11 +561,13 @@ impl<F: Fn(&str) -> Option<Real>> VectorCompiler<'_, F> {
                         return Err(failure("logical negation is unsupported for vectors"));
                     }
                 }
+                real
             }
             ExprKind::Binary { op, lhs, rhs } => {
-                self.compile(lhs)?;
-                self.compile(rhs)?;
+                let lhs_real = self.compile(lhs)?;
+                let rhs_real = self.compile(rhs)?;
                 self.code.push(VectorOp::Binary(*op));
+                lhs_real && rhs_real
             }
             ExprKind::Ternary { .. } => {
                 return Err(failure("conditional vector expressions are unsupported"));
@@ -543,8 +577,7 @@ impl<F: Fn(&str) -> Option<Real>> VectorCompiler<'_, F> {
                 arguments,
             } => self.call(function.name(), arguments)?,
             ExprKind::UserCall { name, arguments } => self.call(name, arguments)?,
-        }
-        Ok(())
+        })
     }
 }
 
@@ -595,22 +628,31 @@ fn stack_pop(stack: &mut Vec<Complex>) -> SpiceResult<Complex> {
 }
 
 fn evaluate_row(
-    code: &[VectorOp],
+    code: &mut [VectorOp],
     row: &[Complex],
     stack: &mut Vec<Complex>,
 ) -> SpiceResult<Complex> {
     stack.clear();
     for instruction in code {
-        let value = match *instruction {
-            VectorOp::Constant(value) => value,
+        let value = match instruction {
+            VectorOp::Constant(value) => *value,
             VectorOp::Column(index) => *row
-                .get(index)
+                .get(*index)
                 .ok_or_else(|| failure("stale vector column binding"))?,
             VectorOp::Unary(operation) => operation.evaluate(stack_pop(stack)?)?,
+            VectorOp::ContinuousPhase { unwrap, degrees } => {
+                let raw = stack_pop(stack)?.phase();
+                let value = if *degrees {
+                    unwrap.observe(raw.to_degrees(), 180.)
+                } else {
+                    unwrap.observe(raw, std::f64::consts::PI)
+                };
+                Complex::real(value)
+            }
             VectorOp::Binary(operation) => {
                 let right = stack_pop(stack)?;
                 let left = stack_pop(stack)?;
-                binary(operation, left, right)?
+                binary(*operation, left, right)?
             }
         };
         if !value.is_finite() {
@@ -642,28 +684,66 @@ pub fn evaluate_vector(
     scalar: impl Fn(&str) -> Option<Real>,
     budget: &mut TransformBudget,
 ) -> SpiceResult<Option<Vec<Complex>>> {
+    evaluate_vector_in_namespace(
+        plot,
+        expression,
+        scalar,
+        |name| plot.schema().named(name),
+        VectorSemantics::Native,
+        budget,
+    )
+    .map(|trace| trace.map(|trace| trace.values))
+}
+
+/// The bound expression's declared representation is distinct from the
+/// accidental absence of an imaginary component at a particular sample.
+pub(crate) struct VectorTrace {
+    pub(crate) values: Vec<Complex>,
+    pub(crate) is_real: bool,
+}
+
+/// Function semantics are chosen by the actual source language, never
+/// inferred from a vector's values or the name of its plot.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VectorSemantics {
+    Native,
+    Simetrix,
+}
+
+/// Evaluate using the caller's exact identifier namespace. Explicit voltage
+/// and current probes retain their existing typed native binding.
+pub(crate) fn evaluate_vector_in_namespace(
+    plot: &Plot,
+    expression: &ParameterExpression,
+    scalar: impl Fn(&str) -> Option<Real>,
+    column: impl Fn(&str) -> Option<usize>,
+    semantics: VectorSemantics,
+    budget: &mut TransformBudget,
+) -> SpiceResult<Option<VectorTrace>> {
     let mut compiler = VectorCompiler {
         plot,
         root: expression,
         scalar,
+        column,
+        semantics,
         code: Vec::new(),
         uses_vector: false,
     };
     if !compiler.is_vector(&expression.root) {
         return Ok(None);
     }
-    compiler.compile(&expression.root)?;
+    let is_real = compiler.compile(&expression.root)?;
     if !compiler.uses_vector {
         return Err(failure("vector expression lost its column binding"));
     }
-    let code = compiler.code;
+    let mut code = compiler.code;
     let length = plot.point_count();
     budget.check_cells(length, 1)?;
     budget.charge(length.saturating_mul(code.len()))?;
     let mut values = allocate::<Complex>(length)?;
     let mut stack = Vec::with_capacity(code.len());
     for (destination, row) in values.iter_mut().zip(plot.rows()) {
-        *destination = evaluate_row(&code, row, &mut stack)?;
+        *destination = evaluate_row(&mut code, row, &mut stack)?;
     }
-    Ok(Some(values))
+    Ok(Some(VectorTrace { values, is_real }))
 }
